@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ky-hub-pwa-v15';
+const CACHE_NAME = 'ky-hub-pwa-v16';
 const APP_SHELL = [
   './',
   './index.html',

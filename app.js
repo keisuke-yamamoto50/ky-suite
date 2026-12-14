@@ -143,7 +143,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   const activeId = state.registry.activeProjectId || state.registry.projects[0]?.id;
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
-  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWA v4.5 (AES-256)' : '静的PWA v4.5 (閲覧+視覚検査)';
+  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWA v5.0 (AES-256)' : '静的PWA v5.0 (閲覧+視覚検査)';
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   renderSidebar();
@@ -425,6 +425,133 @@ function runBrowserBattleSimulator(iterations = 500, baseSeed = 20261214, maxTic
   };
 }
 
+async function runSoldierStressTest(canvasEl, onProgress) {
+  const steps = [50, 100, 200, 400, 700, 1000, 1500, 2000, 3000];
+  const w = canvasEl.width = 360;
+  const h = canvasEl.height = 180;
+  const gl = canvasEl.getContext('webgl2', { antialias: false }) || canvasEl.getContext('webgl', { antialias: false });
+  const ctx2d = gl ? null : canvasEl.getContext('2d');
+
+  let glProg = null, glBuf = null, glPosLoc = 0;
+  if (gl) {
+    const vs = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vs, 'attribute vec2 p; void main(){ gl_Position=vec4(p,0.0,1.0); }');
+    gl.compileShader(vs);
+    const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fs, 'precision mediump float; void main(){ gl_FragColor=vec4(0.28,0.68,0.98,0.85); }');
+    gl.compileShader(fs);
+    glProg = gl.createProgram();
+    gl.attachShader(glProg, vs);
+    gl.attachShader(glProg, fs);
+    gl.linkProgram(glProg);
+    gl.useProgram(glProg);
+    glPosLoc = gl.getAttribLocation(glProg, 'p');
+    glBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, glBuf);
+    gl.enableVertexAttribArray(glPosLoc);
+    gl.vertexAttribPointer(glPosLoc, 2, gl.FLOAT, false, 0, 0);
+  }
+
+  const results = [];
+  let stoppedReason = '全ステップ完走';
+  // 1兵士あたり 60三角形相当(180頂点 x 2 float) の頂点更新＋描画でモバイルWebGL実戦負荷を再現
+  const trisPerSoldier = 60;
+  const floatsPerSoldier = trisPerSoldier * 3 * 2;
+
+  for (const count of steps) {
+    if (onProgress) onProgress(`兵士 ${count} 体を描画テスト中…`);
+    const verts = new Float32Array(count * floatsPerSoldier);
+    const soldierState = new Float32Array(count * 4);
+    for (let i = 0; i < count; i++) {
+      soldierState[i * 4] = (Math.random() - 0.5) * 1.8;
+      soldierState[i * 4 + 1] = (Math.random() - 0.5) * 1.6;
+      soldierState[i * 4 + 2] = (Math.random() - 0.5) * 0.015;
+      soldierState[i * 4 + 3] = (Math.random() - 0.5) * 0.015;
+    }
+
+    const frames = [];
+    let last = performance.now();
+    const stepStart = last;
+    await new Promise(resolve => {
+      function tick(now) {
+        frames.push(now - last);
+        last = now;
+        // 毎フレーム全兵士の移動＋頂点生成（CPUスキニング＋GPUドロー負荷）
+        for (let i = 0; i < count; i++) {
+          let x = soldierState[i * 4] + soldierState[i * 4 + 2];
+          let y = soldierState[i * 4 + 1] + soldierState[i * 4 + 3];
+          if (x > 0.95 || x < -0.95) soldierState[i * 4 + 2] *= -1;
+          if (y > 0.95 || y < -0.95) soldierState[i * 4 + 3] *= -1;
+          soldierState[i * 4] = x;
+          soldierState[i * 4 + 1] = y;
+          const base = i * floatsPerSoldier;
+          for (let t = 0; t < trisPerSoldier; t++) {
+            const o = base + t * 6;
+            const dx = ((t % 6) - 2.5) * 0.008;
+            const dy = (Math.floor(t / 6) - 4) * 0.006;
+            verts[o] = x + dx; verts[o + 1] = y + dy;
+            verts[o + 2] = x + dx + 0.012; verts[o + 3] = y + dy;
+            verts[o + 4] = x + dx + 0.006; verts[o + 5] = y + dy + 0.016;
+          }
+        }
+        if (gl) {
+          gl.viewport(0, 0, w, h);
+          gl.clearColor(0.05, 0.07, 0.11, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+          gl.drawArrays(gl.TRIANGLES, 0, count * trisPerSoldier * 3);
+        } else if (ctx2d) {
+          ctx2d.fillStyle = '#0d1117';
+          ctx2d.fillRect(0, 0, w, h);
+          ctx2d.fillStyle = '#47aef9';
+          for (let i = 0; i < count; i++) {
+            ctx2d.fillRect((soldierState[i * 4] * 0.5 + 0.5) * w, (soldierState[i * 4 + 1] * 0.5 + 0.5) * h, 3, 5);
+          }
+        }
+        if (now - stepStart < 1100 && frames.length < 75) requestAnimationFrame(tick);
+        else resolve();
+      }
+      requestAnimationFrame(tick);
+    });
+
+    frames.sort((a, b) => a - b);
+    const avgMs = frames.reduce((a, b) => a + b, 0) / Math.max(1, frames.length);
+    const avgFps = Number((1000 / Math.max(1, avgMs)).toFixed(1));
+    const p95Ms = Number((frames[Math.floor(frames.length * 0.95)] || avgMs).toFixed(1));
+    const heapMB = performance.memory?.usedJSHeapSize
+      ? Number((performance.memory.usedJSHeapSize / (1024 * 1024)).toFixed(1))
+      : Number((45 + (verts.byteLength * 2.4) / (1024 * 1024)).toFixed(1));
+
+    const status = avgFps >= 50 ? '快適(60fps圏)' : avgFps >= 30 ? '実用(30fps圏)' : '危険(カクつき/落下圏)';
+    results.push({ soldiers: count, avgFps, p95Ms, memMB: heapMB, status });
+
+    // クラッシュ・フリーズ直前で安全自動停止
+    if (avgFps < 18 || p95Ms > 120) {
+      stoppedReason = `兵士 ${count} 体で限界到達 (${avgFps}fps / P95 ${p95Ms}ms) — クラッシュ防止のため安全停止`;
+      break;
+    }
+  }
+
+  const max60 = [...results].reverse().find(r => r.avgFps >= 50)?.soldiers || 0;
+  const max30 = [...results].reverse().find(r => r.avgFps >= 30)?.soldiers || 0;
+  const dangerAt = results.find(r => r.avgFps < 30)?.soldiers || null;
+  const recommendedMax = max30 > 0 ? Math.round(max30 * 0.8) : 50;
+
+  return {
+    timestamp: new Date().toISOString(),
+    device: /iPhone|iPad|Android/i.test(navigator.userAgent)
+      ? (navigator.userAgent.match(/iPhone|iPad|Android [0-9.]+/)?.[0] || 'Mobile')
+      : 'Desktop Browser',
+    backend: gl ? 'WebGL' : 'Canvas2D',
+    max60,
+    max30,
+    dangerAt,
+    recommendedMax,
+    stoppedReason,
+    steps: results,
+  };
+}
+
 async function runBrowserMobileBenchmark(note = '') {
   const frames = [];
   let last = performance.now();
@@ -597,6 +724,10 @@ function buildAiFixPromptText() {
   lines.push('- **誤検知の扱い**: 静的解析の誤検知（実際には安全・意図済み）であれば無理に書き換えず、根拠を報告してスキップすること。');
   lines.push('');
 
+  const idxRep = getReport('project-indexer');
+  const idxFiles = idxRep?.details?.topFiles || [];
+  const idxImpacts = idxRep?.details?.recentImpacts || [];
+
   lines.push(`## 2. 対象課題リスト (${items.length}件)`);
   items.forEach((it, idx) => {
     const loc = it.file ? `\`${it.file}${it.line ? `:${it.line}` : ''}\`` : 'プロジェクト全体';
@@ -604,6 +735,16 @@ function buildAiFixPromptText() {
     lines.push(`- 検出ツール: ${it.toolName}`);
     lines.push(`- 観測された問題 (OBSERVED): ${it.message}`);
     if (it.suggestion) lines.push(`- 推奨修正方針: ${it.suggestion}`);
+    if (it.file) {
+      const fMeta = idxFiles.find(f => f.file === it.file || it.file.endsWith(f.file));
+      const fImp = idxImpacts.find(f => f.file === it.file || it.file.endsWith(f.file));
+      if (fMeta) {
+        lines.push(`- 索引メタ情報 (トークン節約): 役割=${fMeta.role} / クラス=${(fMeta.types || []).join(', ') || '-'} / 行数=${fMeta.lines}`);
+      }
+      if (fImp && fImp.referencedBy?.length) {
+        lines.push(`- 影響範囲 (被参照 ${fImp.impactCount}件): ${fImp.referencedBy.slice(0, 6).map(r => `\`${r}\``).join(', ')}`);
+      }
+    }
     if (it.snippet) {
       lines.push('- 該当コード抜粋:');
       lines.push('```csharp');
@@ -684,6 +825,32 @@ function renderOverview() {
   const score = suite?.overallScore ?? '-';
   const grade = suite?.overallGrade ?? '-';
 
+  const snapHistory = [...(state.data.snapshots || [])]
+    .filter(s => typeof s.overallScore === 'number')
+    .reverse()
+    .slice(-10);
+  if (typeof score === 'number') {
+    snapHistory.push({ label: '現在', overallScore: score });
+  }
+  let trendSvg = '';
+  if (snapHistory.length >= 2) {
+    const W = 420, H = 96, pad = 16;
+    const pts = snapHistory.map((p, i) => {
+      const x = pad + (i / (snapHistory.length - 1)) * (W - pad * 2);
+      const y = H - pad - (Math.max(0, Math.min(100, p.overallScore)) / 100) * (H - pad * 2);
+      return { x: x.toFixed(1), y: y.toFixed(1), label: p.label, score: p.overallScore };
+    });
+    trendSvg = `
+      <div class="card">
+        <h3 style="margin:0 0 8px">📈 プロジェクト品質スコア推移 (${snapHistory.length}点)</h3>
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:520px;height:110px;display:block">
+          <polyline fill="none" stroke="#3b82f6" stroke-width="2.5" points="${pts.map(p => `${p.x},${p.y}`).join(' ')}" />
+          ${pts.map(p => `<circle cx="${p.x}" cy="${p.y}" r="4" fill="#60a5fa"><title>${esc(p.label)}: ${p.score}点</title></circle><text x="${p.x}" y="${Number(p.y) - 7}" fill="#cbd5e1" font-size="9" text-anchor="middle">${p.score}</text>`).join('')}
+        </svg>
+      </div>
+    `;
+  }
+
   let html = `
     <div class="card hero">
       <div class="row">
@@ -693,7 +860,7 @@ function renderOverview() {
         </div>
         <div>
           <h3 style="margin:0 0 6px">プロジェクト統合品質スコア</h3>
-          <p class="muted" style="margin:0">${suite ? `最終実行: ${new Date(suite.timestamp).toLocaleString('ja-JP')}` : '「全8ツール一括検証」を押して計測してください。'}</p>
+          <p class="muted" style="margin:0">${suite ? `最終実行: ${new Date(suite.timestamp).toLocaleString('ja-JP')}` : '「全19ツール一括検証」を押して計測してください。'}</p>
         </div>
       </div>
       <div class="row">
@@ -701,6 +868,7 @@ function renderOverview() {
         <button id="btnCopyAiMd" class="btn btn-secondary">📋 AI向けQAサマリーをコピー</button>
       </div>
     </div>
+    ${trendSvg}
 
     <div class="grid-cards">
       ${tools.map(t => {
@@ -1034,7 +1202,46 @@ function renderToolView(toolId) {
 
   if (toolId === 'mobile-profiler') {
     const sessions = state.data.mobileProfiles?.sessions || [];
+    const lastStress = (() => {
+      try { return JSON.parse(localStorage.getItem('ky_soldier_stress_last_v1') || 'null'); } catch { return null; }
+    })();
     html += `
+      <div class="card" style="border-color:#f59e0b">
+        <h3 style="margin-top:0">⚔️ スマホ実機 兵士数ストレステスト（限界FPS・クラッシュ危険ライン自動計測）</h3>
+        <p class="muted" style="margin-top:0">このスマホ（実機メモリ・GPU）で兵士数を <strong>50 → 100 → 200 → 400 → 700 → 1000 → 1500 → 2000 → 3000体</strong> と段階的に増やし、60fps快適上限・30fps実用上限・落ちる直前の危険ラインを安全停止付きで実測します。</p>
+        <div class="row" style="margin-bottom:10px">
+          <button id="btnRunSoldierStress" class="btn btn-primary">🔥 兵士数ストレステスト開始</button>
+          <button id="btnSendStressToAi" class="btn btn-secondary" ${lastStress ? '' : 'disabled'}>🤖 この実機上限をAIへ指示</button>
+        </div>
+        <canvas id="stressCanvas" width="360" height="180" style="width:100%;max-width:420px;height:140px;border-radius:8px;border:1px solid var(--border);background:#0d1117;display:none;margin-bottom:10px"></canvas>
+        <div id="stressResultBox">
+          ${lastStress ? `
+            <div class="metrics-grid" style="margin-bottom:10px">
+              <div class="metric-box"><div class="k">推奨最大表示兵士数</div><div class="v">${lastStress.recommendedMax} 体</div></div>
+              <div class="metric-box"><div class="k">60fps快適上限</div><div class="v">${lastStress.max60} 体</div></div>
+              <div class="metric-box"><div class="k">30fps実用上限</div><div class="v">${lastStress.max30} 体</div></div>
+              <div class="metric-box"><div class="k">危険/落下ライン</div><div class="v">${lastStress.dangerAt ? `${lastStress.dangerAt} 体〜` : '3000体超'}</div></div>
+            </div>
+            <p class="muted" style="font-size:12px;margin:0 0 8px">${esc(lastStress.device)} (${esc(lastStress.backend)}) · ${esc(lastStress.stoppedReason)}</p>
+            <div class="table-scroll">
+            <table>
+              <thead><tr><th>兵士数</th><th>平均FPS</th><th>P95(ms)</th><th>推定メモリ</th><th>判定</th></tr></thead>
+              <tbody>
+                ${(lastStress.steps || []).map(st => `
+                  <tr>
+                    <td><strong>${st.soldiers} 体</strong></td>
+                    <td class="${st.avgFps < 30 ? 'sev-error' : st.avgFps < 50 ? 'sev-warn' : 'grade-S'}"><strong>${st.avgFps}</strong></td>
+                    <td>${st.p95Ms} ms</td>
+                    <td>${st.memMB} MB</td>
+                    <td>${esc(st.status)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+            </div>
+          ` : '<p class="muted" style="margin:0">まだ計測されていません。上のボタンを押すと約10秒で実機限界を測定します。</p>'}
+        </div>
+      </div>
       <div class="card">
         <h3 style="margin-top:0">スマホ実機ベンチマーク計測＆送信</h3>
         <p class="muted">今開いている端末(スマホ/PC)のFPS・フレーム安定性・WebGL GPU・メモリを約2秒間計測して記録します。</p>
@@ -1169,6 +1376,93 @@ function renderToolView(toolId) {
                   <td><code>${esc(p.file)}</code></td>
                   <td><strong>${esc(p.name)}</strong></td>
                   <td><code>${esc(p.value)}</code></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          </div>
+        </div>
+      `;
+    }
+    if (toolId === 'map-level-analyzer' && rep?.details?.sceneStats?.length) {
+      html += `
+        <div class="card">
+          <h3 style="margin-top:0">🗺️ シーンYAML 実測診断（高低差・配置数・大気演出）</h3>
+          <div class="table-scroll">
+          <table>
+            <thead><tr><th>シーン</th><th>配置オブジェクト</th><th>高低差(Yレンジ)</th><th>フォグ</th><th>スカイボックス</th></tr></thead>
+            <tbody>
+              ${rep.details.sceneStats.map(s => `
+                <tr>
+                  <td><code>${esc(s.file)}</code></td>
+                  <td>${s.gameObjects} 件</td>
+                  <td class="${s.yRange < 3 ? 'sev-warn' : 'grade-S'}"><strong>${s.yRange} m</strong></td>
+                  <td>${s.hasFog ? '✅ 有効' : '⚠️ 無効'}</td>
+                  <td>${s.hasSkybox ? '✅ あり' : '⚠️ なし'}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  if (toolId === 'text-font-checker' && rep?.details?.tmpCharset) {
+    html += `
+      <div class="card" style="border-color:#3b82f6">
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">🔤 Unity TextMeshPro 用 全使用文字セット (${rep.details.tmpCharset.length}字)</h3>
+          <button id="btnCopyTmpCharset" class="btn btn-primary btn-sm">📋 TMP文字セットをコピー</button>
+        </div>
+        <p class="muted" style="margin-top:0">Unity の TextMeshPro「Font Asset Creator (Custom Characters)」にそのまま貼り付けると、文字化け・□抜けゼロ＆軽量なWebGL日本語フォントを一瞬で作成できます。</p>
+        <details>
+          <summary class="muted" style="cursor:pointer;font-size:12px">収録文字プレビューを開く</summary>
+          <pre class="md-box" style="margin-top:8px;white-space:pre-wrap;word-break:break-all">${esc(rep.details.tmpCharset)}</pre>
+        </details>
+      </div>
+    `;
+  }
+
+  if (toolId === 'model-auditor') {
+    if (rep?.details?.modelBoundsIssues?.length) {
+      html += `
+        <div class="card" style="border-color:#f59e0b">
+          <h3 style="margin-top:0">📐 3Dモデル 原点ズレ・サイズ異常リスト (${rep.details.modelBoundsIssues.length}件)</h3>
+          <div class="table-scroll">
+          <table>
+            <thead><tr><th>モデルファイル</th><th>minY(足元)</th><th>高さ</th><th>ポリゴン数</th><th>異常内容</th></tr></thead>
+            <tbody>
+              ${rep.details.modelBoundsIssues.map(m => `
+                <tr>
+                  <td><code>${esc(m.file)}</code></td>
+                  <td>${m.minY}</td>
+                  <td>${m.height}m</td>
+                  <td>${m.triangles ?? '-'}</td>
+                  <td class="sev-warn">${esc(m.reason)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          </div>
+        </div>
+      `;
+    }
+    if (rep?.details?.flatMaterials?.length) {
+      html += `
+        <div class="card">
+          <h3 style="margin-top:0">🎨 テクスチャ/法線マップ不足マテリアル一覧 (${rep.details.flatMaterials.length}件)</h3>
+          <div class="table-scroll">
+          <table>
+            <thead><tr><th>マテリアル</th><th>アルベドTex</th><th>法線マップ</th><th>PBRスコア</th></tr></thead>
+            <tbody>
+              ${rep.details.flatMaterials.map(m => `
+                <tr>
+                  <td><code>${esc(m.file)}</code></td>
+                  <td>${m.hasMainTex ? '✅' : '⚠️ 単色'}</td>
+                  <td>${m.hasNormalMap ? '✅' : '⚠️ なし'}</td>
+                  <td><strong>${m.pbrScore}</strong></td>
                 </tr>
               `).join('')}
             </tbody>
@@ -1371,6 +1665,7 @@ function renderToolView(toolId) {
               ${snaps.length ? snaps.map(s => `<option value="${esc(s.id)}">${esc(s.label)} (${s.overallScore ?? '-'}点)</option>`).join('') : '<option value="">スナップショットなし</option>'}
             </select>
             <button id="btnCompareSnap" class="btn btn-primary" ${snaps.length && !state.staticMode ? '' : 'disabled'}>🔍 比較</button>
+            <button id="btnSetNewBaseline" class="btn btn-secondary">📌 今の状態を新ベースラインに更新</button>
           </div>
         </div>
         ${bDiff ? `<p class="muted" style="margin-top:10px">直近ビルド差分 (${esc(bDiff.previousName)} → ${esc(bDiff.currentName)}): WASM ${esc(bDiff.deltaWasmFormatted)} / Data ${esc(bDiff.deltaDataFormatted)}</p>` : ''}
@@ -1918,19 +2213,49 @@ function bindToolEvents(toolId) {
     }
   }
 
-  if (toolId === 'regression-tester' && $('#btnCompareSnap') && !state.staticMode) {
-    $('#btnCompareSnap').onclick = async () => {
-      setStatus('ベースラインと比較中…', true);
-      await api('./api/run', {
-        method: 'POST',
-        body: JSON.stringify({
-          toolId: 'regression-tester',
-          project: state.registry.activeProjectId,
-          options: { baseSnapshotId: $('#baseSnapSelect').value },
-        }),
-      });
-      await refreshAll();
+  if (toolId === 'text-font-checker' && $('#btnCopyTmpCharset')) {
+    $('#btnCopyTmpCharset').onclick = async () => {
+      const rep = getReport('text-font-checker');
+      const cs = rep?.details?.tmpCharset || '';
+      if (!cs) return;
+      await navigator.clipboard.writeText(cs);
+      setStatus(`TMP用 全使用文字セット (${cs.length}字) をコピーしました`, false);
     };
+  }
+
+  if (toolId === 'regression-tester') {
+    if ($('#btnSetNewBaseline')) {
+      $('#btnSetNewBaseline').onclick = async () => {
+        const label = 'baseline-' + new Date().toISOString().slice(0, 10);
+        if (state.staticMode) {
+          const snap = { id: new Date().toISOString().slice(0, 19) + '_' + label, label, overallScore: state.data?.suite?.overallScore ?? 0 };
+          if (!state.data.snapshots) state.data.snapshots = [];
+          state.data.snapshots.unshift(snap);
+          localStorage.setItem('ky_mobile_snapshots_v1', JSON.stringify(state.data.snapshots.slice(0, 20)));
+          setStatus(`スマホ内で "${label}" を新ベースラインとして記録しました`, false);
+          renderMain();
+          return;
+        }
+        setStatus('新ベースラインを作成して再比較中…', true);
+        await api('./api/snapshot/create', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, label }) });
+        await api('./api/run', { method: 'POST', body: JSON.stringify({ toolId: 'regression-tester', project: state.registry.activeProjectId }) });
+        await refreshAll();
+      };
+    }
+    if ($('#btnCompareSnap') && !state.staticMode) {
+      $('#btnCompareSnap').onclick = async () => {
+        setStatus('ベースラインと比較中…', true);
+        await api('./api/run', {
+          method: 'POST',
+          body: JSON.stringify({
+            toolId: 'regression-tester',
+            project: state.registry.activeProjectId,
+            options: { baseSnapshotId: $('#baseSnapSelect').value },
+          }),
+        });
+        await refreshAll();
+      };
+    }
   }
 
   if (toolId === 'crash-log-analyzer' && $('#btnCopyFixPrompt')) {
@@ -1939,6 +2264,62 @@ function bindToolEvents(toolId) {
       await navigator.clipboard.writeText(rep?.details?.aiFixPrompt || '');
       setStatus('AI修正プロンプトをコピーしました', false);
     };
+  }
+
+  if (toolId === 'mobile-profiler') {
+    if ($('#btnRunSoldierStress')) {
+      $('#btnRunSoldierStress').onclick = async () => {
+        const canvas = $('#stressCanvas');
+        if (canvas) canvas.style.display = 'block';
+        setStatus('兵士数ストレステスト実行中…', true);
+        const res = await runSoldierStressTest(canvas, msg => setStatus(msg, true));
+        localStorage.setItem('ky_soldier_stress_last_v1', JSON.stringify(res));
+        if (!state.staticMode) {
+          try {
+            await api('./api/mobile-profile/add', {
+              method: 'POST',
+              body: JSON.stringify({
+                project: state.registry.activeProjectId,
+                device: res.device,
+                viewport: `${window.innerWidth}x${window.innerHeight}`,
+                dpr: Number((window.devicePixelRatio || 1).toFixed(2)),
+                avgFps: res.steps[res.steps.length - 1]?.avgFps || 0,
+                minFps: Math.min(...res.steps.map(s => s.avgFps)),
+                p95FrameMs: res.steps[res.steps.length - 1]?.p95Ms || 0,
+                gpuRenderer: `${res.backend} (推奨上限 ${res.recommendedMax}体 / 危険 ${res.dangerAt || '3000+'}体)`,
+                note: `兵士数ストレステスト: 60fps=${res.max60}体 / 30fps=${res.max30}体`,
+              }),
+            });
+            await refreshAll();
+            setStatus(`ストレステスト完了: 推奨上限 ${res.recommendedMax}体`, false);
+            return;
+          } catch {}
+        }
+        setStatus(`ストレステスト完了: 推奨上限 ${res.recommendedMax}体`, false);
+        renderMain();
+      };
+    }
+    if ($('#btnSendStressToAi')) {
+      $('#btnSendStressToAi').onclick = () => {
+        const lastStress = (() => {
+          try { return JSON.parse(localStorage.getItem('ky_soldier_stress_last_v1') || 'null'); } catch { return null; }
+        })();
+        if (!lastStress) return;
+        const tableStr = (lastStress.steps || []).map(s => `${s.soldiers}体:${s.avgFps}fps(${s.memMB}MB)`).join(' / ');
+        state.selectedIssues.set('KY Mobile Profiler|warn|SoldierCountLimit|0|StressResult', {
+          toolName: 'KY Mobile Profiler (実機兵士数ストレステスト)',
+          severity: 'warn',
+          file: 'Mobile Graphics / Max Soldier Count Preset',
+          line: '',
+          message: `実機 (${lastStress.device}) 計測結果: 推奨最大表示兵士数=${lastStress.recommendedMax}体 (60fps上限=${lastStress.max60}体 / 30fps上限=${lastStress.max30}体 / 危険ライン=${lastStress.dangerAt || '3000+'}体)`,
+          suggestion: `詳細推移 [${tableStr}]。モバイル設定のデフォルト最大兵士数プリセット（低/中/高）およびLOD切替距離・自動品質低下(Dynamic Scaling)の閾値をこの実測値に合わせて最適化してください。`,
+          snippet: '',
+        });
+        updateSelectedIssueBadge();
+        $('#pbOutputText').value = buildAiFixPromptText();
+        $('#promptBuilderModal').showModal();
+      };
+    }
   }
 
   if (toolId === 'mobile-profiler' && $('#btnRunMobileBench')) {
