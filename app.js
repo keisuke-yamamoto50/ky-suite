@@ -210,7 +210,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
   const stamp = fmtShortDate(state.loadedExportedAt);
-  $('#modePill').textContent = isEncrypted ? `🔐 v6.0 (${stamp || 'AES-256'})` : `静的 v6.0 (${stamp})`;
+  $('#modePill').textContent = isEncrypted ? `🔐 v6.1 (${stamp || 'AES-256'})` : `静的 v6.1 (${stamp})`;
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   if ($('#updateBanner')) $('#updateBanner').style.display = 'none';
@@ -1026,7 +1026,19 @@ function saveLocalAiReqOverlay(ov) {
 
 function getMergedAiRequests(rep) {
   const ov = loadLocalAiReqOverlay();
-  const base = (rep?.details?.requests || []).map(r => ({ ...r, ...(ov.patches[r.id] || {}) }));
+  const rank = { open: 0, adopted: 1, in_progress: 2, done: 3 };
+  const base = (rep?.details?.requests || []).map(r => {
+    const p = ov.patches[r.id];
+    if (!p) return r;
+    // サーバー側で「作業中」や「完了」へ進んでいる場合は古い端末側パッチ(採用等)で巻き戻さない
+    const keepServerStatus = (rank[r.status] ?? 0) >= (rank[p.status] ?? -1);
+    return {
+      ...r,
+      ...p,
+      status: keepServerStatus ? r.status : p.status,
+      userReply: r.userReply || p.userReply || '',
+    };
+  });
   return [...(ov.added || []), ...base];
 }
 
@@ -1096,22 +1108,30 @@ function renderToolView(toolId) {
 
         <div class="issue-list">
           ${reqs.length ? reqs.map(r => {
-            const sevClass = r.status === 'done' ? 'info' : r.status === 'adopted' ? 'warn' : r.priority === 'high' ? 'error' : 'info';
-            const stLabel = r.status === 'done' ? '✅ 実装済' : r.status === 'adopted' ? '⭐ 採用' : '🆕 相談中';
+            const sevClass = r.status === 'done' ? 'info' : r.status === 'in_progress' ? 'warn' : r.status === 'adopted' ? 'warn' : r.priority === 'high' ? 'error' : 'info';
+            const stBadge = r.status === 'done'
+              ? '<span style="background:#15803d;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">✅ 完了</span>'
+              : r.status === 'in_progress'
+                ? '<span style="background:#d97706;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">🔧 作業中</span>'
+                : r.status === 'adopted'
+                  ? '<span style="background:#2563eb;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">⭐ 採用</span>'
+                  : '<span style="background:#334155;color:#e2e8f0;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">🆕 未対応</span>';
             return `
-              <div class="issue-item ${sevClass}">
+              <div class="issue-item ${sevClass}" style="${r.status === 'done' ? 'opacity:0.82' : ''}">
                 <div class="row space-between" style="gap:6px">
                   <div class="issue-meta">
-                    <strong>${stLabel}</strong> · <span style="color:#c084fc;font-weight:700">🤖 ${esc(r.aiName)}</span> · <code>${esc(r.type)}</code> · 優先:${esc(r.priority)} · 👍 ${r.votes || 0}
+                    ${stBadge} · <span style="color:#c084fc;font-weight:700">🤖 ${esc(r.aiName)}</span> · <code>${esc(r.type)}</code> · 優先:${esc(r.priority)} · 👍 ${r.votes || 0}
                   </div>
-                  <span class="muted" style="font-size:11px">${esc((r.createdAt || '').slice(0, 10))}</span>
+                  <span class="muted" style="font-size:11px">${esc((r.updatedAt || r.createdAt || '').slice(0, 10))}</span>
                 </div>
-                <div class="issue-msg" style="margin-top:4px">${esc(r.title)}</div>
+                <div class="issue-msg" style="margin-top:6px">${esc(r.title)}</div>
                 ${r.body ? `<div class="muted" style="font-size:12px;margin-top:4px">${esc(r.body)}</div>` : ''}
+                ${r.userReply ? `<div class="issue-sug" style="margin-top:6px">💬 進捗/対応メモ: ${esc(r.userReply)}</div>` : ''}
                 <div class="row" style="margin-top:8px;gap:6px">
                   <button class="btn btn-sm btn-ghost" data-req-act="vote" data-req-id="${esc(r.id)}">👍 +1</button>
                   <button class="btn btn-sm btn-ghost" data-req-act="adopt" data-req-id="${esc(r.id)}">⭐ 採用</button>
-                  <button class="btn btn-sm btn-ghost" data-req-act="done" data-req-id="${esc(r.id)}">✅ 実装済</button>
+                  <button class="btn btn-sm btn-ghost" data-req-act="in_progress" data-req-id="${esc(r.id)}">🔧 作業中</button>
+                  <button class="btn btn-sm btn-ghost" data-req-act="done" data-req-id="${esc(r.id)}">✅ 完了</button>
                   <button class="btn btn-sm btn-secondary" data-req-to-ai="${esc(r.id)}" data-req-ai="${esc(r.aiName)}" data-req-title="${esc(r.title)}" data-req-body="${esc(r.body || '')}">🤖 この要望をAIへ実装指示</button>
                 </div>
               </div>
@@ -2048,7 +2068,10 @@ function bindToolEvents(toolId) {
       btn.onclick = async () => {
         const id = btn.dataset.reqId;
         const act = btn.dataset.reqAct;
-        const patch = act === 'vote' ? { voteDelta: 1 } : act === 'adopt' ? { status: 'adopted' } : { status: 'done' };
+        const patch = act === 'vote' ? { voteDelta: 1 }
+          : act === 'adopt' ? { status: 'adopted' }
+          : act === 'in_progress' ? { status: 'in_progress' }
+          : { status: 'done' };
         if (state.staticMode || String(id).startsWith('req-local-')) {
           const ov = loadLocalAiReqOverlay();
           const localItem = ov.added.find(x => x.id === id);
