@@ -171,6 +171,8 @@ async function loadStaticFallback() {
       setStatus('パスワードロック中', false);
       if ($('#vaultResetCacheBtn')) {
         $('#vaultResetCacheBtn').onclick = async () => {
+          $('#vaultError').textContent = 'キャッシュをクリアしています…';
+          await clearSavedVaultKey();
           if ('caches' in window) {
             const keys = await caches.keys();
             await Promise.all(keys.map(k => caches.delete(k)));
@@ -179,7 +181,7 @@ async function loadStaticFallback() {
             const regs = await navigator.serviceWorker.getRegistrations();
             await Promise.all(regs.map(r => r.unregister()));
           }
-          location.reload();
+          location.replace(`./?r=${Date.now()}`);
         };
       }
       $('#vaultForm').onsubmit = async e => {
