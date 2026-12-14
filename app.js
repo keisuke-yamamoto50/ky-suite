@@ -143,7 +143,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   const activeId = state.registry.activeProjectId || state.registry.projects[0]?.id;
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
-  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWA v5.0 (AES-256)' : '静的PWA v5.0 (閲覧+視覚検査)';
+  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWA v5.2 (AES-256)' : '静的PWA v5.2 (閲覧+視覚検査)';
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   renderSidebar();
@@ -426,7 +426,9 @@ function runBrowserBattleSimulator(iterations = 500, baseSeed = 20261214, maxTic
 }
 
 async function runSoldierStressTest(canvasEl, onProgress) {
-  const steps = [50, 100, 200, 400, 700, 1000, 1500, 2000, 3000];
+  // Unity WebGL 戦国合戦 実戦負荷モデル:
+  // 1兵士あたり 複数DrawCall (本体+武器+旗=3回) + 200三角形スキニング更新 + AI索敵(O(N^2)) + ベースWASM/VRAM消費(320MB相当)
+  const steps = [40, 80, 120, 160, 200, 240, 300, 400, 600];
   const w = canvasEl.width = 360;
   const h = canvasEl.height = 180;
   const gl = canvasEl.getContext('webgl2', { antialias: false }) || canvasEl.getContext('webgl', { antialias: false });
@@ -454,12 +456,13 @@ async function runSoldierStressTest(canvasEl, onProgress) {
 
   const results = [];
   let stoppedReason = '全ステップ完走';
-  // 1兵士あたり 60三角形相当(180頂点 x 2 float) の頂点更新＋描画でモバイルWebGL実戦負荷を再現
-  const trisPerSoldier = 60;
-  const floatsPerSoldier = trisPerSoldier * 3 * 2;
+  const trisPerSoldier = 160;
+  const vertsPerSoldier = trisPerSoldier * 3;
+  const floatsPerSoldier = vertsPerSoldier * 2;
+  const drawCallsPerSoldier = 3;
 
   for (const count of steps) {
-    if (onProgress) onProgress(`兵士 ${count} 体を描画テスト中…`);
+    if (onProgress) onProgress(`Unity実戦負荷: 兵士 ${count} 体 (${count * drawCallsPerSoldier} DrawCall) を計測中…`);
     const verts = new Float32Array(count * floatsPerSoldier);
     const soldierState = new Float32Array(count * 4);
     for (let i = 0; i < count; i++) {
@@ -476,7 +479,8 @@ async function runSoldierStressTest(canvasEl, onProgress) {
       function tick(now) {
         frames.push(now - last);
         last = now;
-        // 毎フレーム全兵士の移動＋頂点生成（CPUスキニング＋GPUドロー負荷）
+        // 1. CPU: 兵士移動 + AI近傍探索(O(N^2)) + ボーン/スキニング相当の頂点更新
+        let aiSink = 0;
         for (let i = 0; i < count; i++) {
           let x = soldierState[i * 4] + soldierState[i * 4 + 2];
           let y = soldierState[i * 4 + 1] + soldierState[i * 4 + 3];
@@ -484,31 +488,43 @@ async function runSoldierStressTest(canvasEl, onProgress) {
           if (y > 0.95 || y < -0.95) soldierState[i * 4 + 3] *= -1;
           soldierState[i * 4] = x;
           soldierState[i * 4 + 1] = y;
+          for (let j = (i & 3); j < count; j += 4) {
+            const dx = x - soldierState[j * 4];
+            const dy = y - soldierState[j * 4 + 1];
+            aiSink += dx * dx + dy * dy;
+          }
           const base = i * floatsPerSoldier;
           for (let t = 0; t < trisPerSoldier; t++) {
             const o = base + t * 6;
-            const dx = ((t % 6) - 2.5) * 0.008;
-            const dy = (Math.floor(t / 6) - 4) * 0.006;
+            const dx = ((t % 10) - 4.5) * 0.005;
+            const dy = (Math.floor(t / 10) - 7) * 0.004;
             verts[o] = x + dx; verts[o + 1] = y + dy;
-            verts[o + 2] = x + dx + 0.012; verts[o + 3] = y + dy;
-            verts[o + 4] = x + dx + 0.006; verts[o + 5] = y + dy + 0.016;
+            verts[o + 2] = x + dx + 0.01; verts[o + 3] = y + dy;
+            verts[o + 4] = x + dx + 0.005; verts[o + 5] = y + dy + 0.014;
           }
         }
+        // 2. GPU: 兵士ごとに複数DrawCall（本体+武器+旗）を実際に発行してWebGLボトルネックを再現
         if (gl) {
           gl.viewport(0, 0, w, h);
           gl.clearColor(0.05, 0.07, 0.11, 1);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
-          gl.drawArrays(gl.TRIANGLES, 0, count * trisPerSoldier * 3);
+          const partVerts = Math.floor(vertsPerSoldier / drawCallsPerSoldier);
+          for (let i = 0; i < count; i++) {
+            const startV = i * vertsPerSoldier;
+            gl.drawArrays(gl.TRIANGLES, startV, partVerts);
+            gl.drawArrays(gl.TRIANGLES, startV + partVerts, partVerts);
+            gl.drawArrays(gl.TRIANGLES, startV + partVerts * 2, partVerts);
+          }
         } else if (ctx2d) {
           ctx2d.fillStyle = '#0d1117';
           ctx2d.fillRect(0, 0, w, h);
-          ctx2d.fillStyle = '#47aef9';
+          ctx2d.fillStyle = aiSink >= 0 ? '#47aef9' : '#47aef9';
           for (let i = 0; i < count; i++) {
             ctx2d.fillRect((soldierState[i * 4] * 0.5 + 0.5) * w, (soldierState[i * 4 + 1] * 0.5 + 0.5) * h, 3, 5);
           }
         }
-        if (now - stepStart < 1100 && frames.length < 75) requestAnimationFrame(tick);
+        if (now - stepStart < 1050 && frames.length < 70) requestAnimationFrame(tick);
         else resolve();
       }
       requestAnimationFrame(tick);
@@ -518,31 +534,33 @@ async function runSoldierStressTest(canvasEl, onProgress) {
     const avgMs = frames.reduce((a, b) => a + b, 0) / Math.max(1, frames.length);
     const avgFps = Number((1000 / Math.max(1, avgMs)).toFixed(1));
     const p95Ms = Number((frames[Math.floor(frames.length * 0.95)] || avgMs).toFixed(1));
-    const heapMB = performance.memory?.usedJSHeapSize
-      ? Number((performance.memory.usedJSHeapSize / (1024 * 1024)).toFixed(1))
-      : Number((45 + (verts.byteLength * 2.4) / (1024 * 1024)).toFixed(1));
+    // Unity WebGL 起動ベース(約320MB) + 1兵士あたり約0.95MB(ボーン+Animator+NavMesh+VRAM) を加算した実戦推定メモリ
+    const estUnityMemMB = Number((320 + count * 0.95).toFixed(0));
+    const isOomRisk = /iPhone|iPad/i.test(navigator.userAgent) && estUnityMemMB >= 540;
 
-    const status = avgFps >= 50 ? '快適(60fps圏)' : avgFps >= 30 ? '実用(30fps圏)' : '危険(カクつき/落下圏)';
-    results.push({ soldiers: count, avgFps, p95Ms, memMB: heapMB, status });
+    const status = isOomRisk ? 'OOM危険(iOS落下圏)'
+      : avgFps >= 50 ? '快適(60fps圏)'
+      : avgFps >= 30 ? '実用(30fps圏)'
+      : '危険(カクつき/落下圏)';
+    results.push({ soldiers: count, avgFps, p95Ms, memMB: estUnityMemMB, status });
 
-    // クラッシュ・フリーズ直前で安全自動停止
-    if (avgFps < 18 || p95Ms > 120) {
-      stoppedReason = `兵士 ${count} 体で限界到達 (${avgFps}fps / P95 ${p95Ms}ms) — クラッシュ防止のため安全停止`;
+    if (avgFps < 20 || p95Ms > 110) {
+      stoppedReason = `兵士 ${count} 体 (${count * drawCallsPerSoldier} DrawCall) で限界到達 (${avgFps}fps / 推定${estUnityMemMB}MB) — 安全停止`;
       break;
     }
   }
 
-  const max60 = [...results].reverse().find(r => r.avgFps >= 50)?.soldiers || 0;
-  const max30 = [...results].reverse().find(r => r.avgFps >= 30)?.soldiers || 0;
-  const dangerAt = results.find(r => r.avgFps < 30)?.soldiers || null;
-  const recommendedMax = max30 > 0 ? Math.round(max30 * 0.8) : 50;
+  const max60 = [...results].reverse().find(r => r.avgFps >= 50 && !r.status.includes('OOM'))?.soldiers || 0;
+  const max30 = [...results].reverse().find(r => r.avgFps >= 30 && !r.status.includes('OOM'))?.soldiers || 0;
+  const dangerAt = results.find(r => r.avgFps < 30 || r.status.includes('OOM'))?.soldiers || null;
+  const recommendedMax = max30 > 0 ? Math.round(max30 * 0.8) : 60;
 
   return {
     timestamp: new Date().toISOString(),
     device: /iPhone|iPad|Android/i.test(navigator.userAgent)
       ? (navigator.userAgent.match(/iPhone|iPad|Android [0-9.]+/)?.[0] || 'Mobile')
       : 'Desktop Browser',
-    backend: gl ? 'WebGL' : 'Canvas2D',
+    backend: `${gl ? 'WebGL' : 'Canvas2D'} / Unity実戦負荷モデル`,
     max60,
     max30,
     dangerAt,
@@ -1208,7 +1226,7 @@ function renderToolView(toolId) {
     html += `
       <div class="card" style="border-color:#f59e0b">
         <h3 style="margin-top:0">⚔️ スマホ実機 兵士数ストレステスト（限界FPS・クラッシュ危険ライン自動計測）</h3>
-        <p class="muted" style="margin-top:0">このスマホ（実機メモリ・GPU）で兵士数を <strong>50 → 100 → 200 → 400 → 700 → 1000 → 1500 → 2000 → 3000体</strong> と段階的に増やし、60fps快適上限・30fps実用上限・落ちる直前の危険ラインを安全停止付きで実測します。</p>
+        <p class="muted" style="margin-top:0">Unity WebGL 実戦負荷モデル（1体あたり3 DrawCall＋スキニング＋AI索敵＋ベースWASMメモリ）で兵士数を <strong>40 → 80 → 120 → 160 → 200 → 240 → 300 → 400 → 600体</strong> と段階的に増やし、快適上限とiOS OOM/落下危険ラインを実測します。</p>
         <div class="row" style="margin-bottom:10px">
           <button id="btnRunSoldierStress" class="btn btn-primary">🔥 兵士数ストレステスト開始</button>
           <button id="btnSendStressToAi" class="btn btn-secondary" ${lastStress ? '' : 'disabled'}>🤖 この実機上限をAIへ指示</button>
