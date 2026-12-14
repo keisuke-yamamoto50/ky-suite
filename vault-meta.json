@@ -2,7 +2,7 @@
   "version": 1,
   "kdf": "PBKDF2-SHA256",
   "iterations": 600000,
-  "salt": "ZiM4XPVglHFzYHuIcTUJ9g==",
-  "check": "MOJlyAoYstz88lZb8d+byo2sU0rQiPv9x537M/s6NtsYo8gQ8P7214n25tP1",
-  "exportedAt": "2026-12-14T07:24:54.300Z"
+  "salt": "ijDi4+XYqdr8EG6lYvSG+Q==",
+  "check": "hAAOS38BhVBgAixRCQUBE8zfdM67ptcbQxXGvRfHUSrZp538sAFwm5LvJEIH",
+  "exportedAt": "2026-12-14T07:28:16.521Z"
 }

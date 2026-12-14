@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ky-hub-pwa-v6';
+const CACHE_NAME = 'ky-hub-pwa-v7';
 const APP_SHELL = [
   './',
   './index.html',
@@ -28,16 +28,16 @@ self.addEventListener('fetch', event => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // APIリクエストはネットワーク優先・オフライン時キャッシュフォールバック
-  if (url.pathname.startsWith('/api/')) {
+  // APIおよび暗号化データ(vault-meta/static-data)は常にネットワーク優先(saltズレ防止)
+  if (url.pathname.startsWith('/api/') || url.pathname.endsWith('vault-meta.json') || url.pathname.endsWith('static-data.enc') || url.pathname.endsWith('static-data.json')) {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-store' })
         .then(res => {
           const clone = res.clone();
           if (res.ok) caches.open(CACHE_NAME).then(c => c.put(req, clone));
           return res;
         })
-        .catch(() => caches.match(req)),
+        .catch(() => caches.match(req, { ignoreSearch: true })),
     );
     return;
   }

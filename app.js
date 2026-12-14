@@ -75,8 +75,9 @@ async function decryptVaultBundle(password, meta) {
     throw new Error('パスワードが違います');
   }
 
-  // 本体復号
-  const encRes = await fetch('./static-data.enc', { cache: 'no-store' });
+  // 本体復号（metaと同じバージョンの暗号化データを確実に取得）
+  const verQ = meta.exportedAt ? `?v=${encodeURIComponent(meta.exportedAt)}` : '';
+  const encRes = await fetch(`./static-data.enc${verQ}`, { cache: 'no-store' });
   if (!encRes.ok) throw new Error('暗号化データ (static-data.enc) が見つかりません');
   const sealed = new Uint8Array(await encRes.arrayBuffer());
   const plainBuf = await crypto.subtle.decrypt(
@@ -103,12 +104,25 @@ function applyStaticBundle(bundle, isEncrypted = false) {
 async function loadStaticFallback() {
   // 1. まず暗号化ボールト (vault-meta.json + static-data.enc) を優先確認
   try {
-    const metaRes = await fetch('./vault-meta.json', { cache: 'no-store' });
+    const metaRes = await fetch(`./vault-meta.json?t=${Date.now()}`, { cache: 'no-store' });
     if (metaRes.ok) {
       const meta = await metaRes.json();
       $('#vaultError').textContent = '';
       $('#vaultModal').showModal();
       setStatus('パスワードロック中', false);
+      if ($('#vaultResetCacheBtn')) {
+        $('#vaultResetCacheBtn').onclick = async () => {
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map(k => caches.delete(k)));
+          }
+          if ('serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map(r => r.unregister()));
+          }
+          location.reload();
+        };
+      }
       $('#vaultForm').onsubmit = async e => {
         e.preventDefault();
         const btn = $('#vaultSubmitBtn');
