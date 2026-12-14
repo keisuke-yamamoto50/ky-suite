@@ -147,6 +147,10 @@ function fmtShortDate(iso) {
   }
 }
 
+function getPageBuildId() {
+  return document.querySelector('meta[name="ky-build-id"]')?.getAttribute('content') || '';
+}
+
 async function checkRemoteUpdate(manual = false) {
   if (!state.staticMode) {
     if (manual) setStatus('PCライブ接続中（常に最新）', false);
@@ -161,8 +165,12 @@ async function checkRemoteUpdate(manual = false) {
     }
     const meta = await res.json();
     const remoteAt = meta.exportedAt || '';
+    const remoteBuild = meta.buildId || '';
+    const pageBuild = getPageBuildId();
     const banner = $('#updateBanner');
-    if (remoteAt && state.loadedExportedAt && remoteAt !== state.loadedExportedAt) {
+    const htmlStale = Boolean(remoteBuild && pageBuild && pageBuild !== 'dev' && remoteBuild !== pageBuild);
+    const dataStale = Boolean(remoteAt && state.loadedExportedAt && remoteAt !== state.loadedExportedAt);
+    if (htmlStale || dataStale) {
       if ($('#updateBannerText')) {
         $('#updateBannerText').textContent = `🆕 新しいバージョンが公開されています（更新: ${fmtShortDate(remoteAt)}）`;
       }
@@ -178,19 +186,19 @@ async function checkRemoteUpdate(manual = false) {
 }
 
 async function applyPwaUpdateNow() {
-  setStatus('最新版へ更新中…', true);
+  setStatus('古いキャッシュを破棄して最新版へ同期中…', true);
   try {
-    // キャッシュだけ削除（IndexedDBの復号鍵は維持するためパスワード再入力不要！）
+    // キャッシュと古いService Workerを完全解除（IndexedDBの復号鍵は維持するためパスワード再入力不要！）
     if ('caches' in window) {
       const keys = await caches.keys();
       await Promise.all(keys.map(k => caches.delete(k)));
     }
     if ('serviceWorker' in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map(r => r.update().catch(() => {})));
+      await Promise.all(regs.map(r => r.unregister().catch(() => {})));
     }
   } catch {}
-  location.replace(`./?u=${Date.now()}`);
+  location.replace(`${location.pathname}?sync=${Date.now()}`);
 }
 
 function applyStaticBundle(bundle, isEncrypted = false) {
@@ -202,7 +210,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
   const stamp = fmtShortDate(state.loadedExportedAt);
-  $('#modePill').textContent = isEncrypted ? `🔐 v5.4 (${stamp || 'AES-256'})` : `静的 v5.4 (${stamp})`;
+  $('#modePill').textContent = isEncrypted ? `🔐 v5.5 (${stamp || 'AES-256'})` : `静的 v5.5 (${stamp})`;
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   if ($('#updateBanner')) $('#updateBanner').style.display = 'none';
@@ -2868,7 +2876,7 @@ $('#pinForm').onsubmit = async e => {
 
 // === PWA Service Worker & Install Prompt ===
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
 }
 
 window.addEventListener('beforeinstallprompt', e => {

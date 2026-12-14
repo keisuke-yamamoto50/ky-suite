@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ky-hub-pwa-v21';
+const CACHE_NAME = 'ky-hub-20261214103037';
 const APP_SHELL = [
   './',
   './index.html',
@@ -26,6 +26,15 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
+
+  const url = new URL(req.url);
+  // メタデータ・暗号化データ本体はキャッシュ同期ずれ防止のため常にネットワーク直結
+  if (url.pathname.endsWith('vault-meta.json') || url.pathname.endsWith('static-data.enc')) {
+    event.respondWith(
+      fetch(req, { cache: 'no-store' }).catch(() => caches.match(req, { ignoreSearch: true })),
+    );
+    return;
+  }
 
   // オンライン時は常にネットワーク優先で最新版を即反映し、オフライン時のみキャッシュから返す
   event.respondWith(
