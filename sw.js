@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ky-hub-pwa-v12';
+const CACHE_NAME = 'ky-hub-pwa-v13';
 const APP_SHELL = [
   './',
   './index.html',
@@ -26,35 +26,17 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
-  const url = new URL(req.url);
 
-  // APIおよび暗号化データ(vault-meta/static-data)は常にネットワーク優先(saltズレ防止)
-  if (url.pathname.startsWith('/api/') || url.pathname.endsWith('vault-meta.json') || url.pathname.endsWith('static-data.enc') || url.pathname.endsWith('static-data.json')) {
-    event.respondWith(
-      fetch(req, { cache: 'no-store' })
-        .then(res => {
-          const clone = res.clone();
-          if (res.ok) caches.open(CACHE_NAME).then(c => c.put(req, clone));
-          return res;
-        })
-        .catch(() => caches.match(req, { ignoreSearch: true })),
-    );
-    return;
-  }
-
-  // アプリシェル・静的データはキャッシュ優先 + バックグラウンド更新
+  // オンライン時は常にネットワーク優先で最新版を即反映し、オフライン時のみキャッシュから返す
   event.respondWith(
-    caches.match(req).then(cached => {
-      const networkFetch = fetch(req)
-        .then(res => {
-          if (res.ok) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then(c => c.put(req, clone));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    }),
+    fetch(req, { cache: 'no-store' })
+      .then(res => {
+        if (res.ok) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then(c => c.put(req, clone));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req, { ignoreSearch: true })),
   );
 });

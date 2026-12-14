@@ -142,7 +142,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   const activeId = state.registry.activeProjectId || state.registry.projects[0]?.id;
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
-  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWAモード (AES-256)' : '静的PWAモード (閲覧+視覚検査)';
+  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWA v3.2 (AES-256)' : '静的PWA v3.2 (閲覧+視覚検査)';
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   renderSidebar();
