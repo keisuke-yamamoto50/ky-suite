@@ -8,6 +8,7 @@ const state = {
   pin: sessionStorage.getItem('ky_hub_pin') || '',
   deferredInstallPrompt: null,
   selectedIssues: new Map(),
+  simOverrides: { econMult: 1.0, upkeepMult: 1.0, enemyMult: 1.0, cavAtk: 20, rangedAtk: 19 },
 };
 
 const $ = sel => document.querySelector(sel);
@@ -142,7 +143,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   const activeId = state.registry.activeProjectId || state.registry.projects[0]?.id;
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
-  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWA v3.2 (AES-256)' : '静的PWA v3.2 (閲覧+視覚検査)';
+  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWA v4.0 (AES-256)' : '静的PWA v4.0 (閲覧+視覚検査)';
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   renderSidebar();
@@ -248,13 +249,88 @@ async function refreshAll() {
   }
 }
 
-function runBrowserBattleSimulator(iterations = 500, baseSeed = 20261214, maxTicks = 400) {
+function runBrowserCampaignPlaystyles(baseSeed = 20261214, ov = state.simOverrides) {
+  const econMult = Number(ov?.econMult ?? 1.0);
+  const upkeepMult = Number(ov?.upkeepMult ?? 1.0);
+  const enemyMult = Number(ov?.enemyMult ?? 1.0);
+  const styles = [
+    { id: 'domestic', name: '内政重視（石高・商業優先）', econWeight: 1.45, milWeight: 0.72, diploWeight: 0.95, aggro: 0.32, blitz: 0.0 },
+    { id: 'military', name: '軍事重視（徴兵・連戦優先）', econWeight: 0.72, milWeight: 1.45, diploWeight: 0.65, aggro: 0.78, blitz: 0.15 },
+    { id: 'balanced', name: 'バランス型（内政・軍事両立）', econWeight: 1.08, milWeight: 1.08, diploWeight: 1.0, aggro: 0.52, blitz: 0.05 },
+    { id: 'diplomacy', name: '外交・調略重視（同盟・切崩し）', econWeight: 1.05, milWeight: 0.85, diploWeight: 1.55, aggro: 0.44, blitz: 0.08 },
+    { id: 'blitz', name: '短期速攻型（開幕集中突破）', econWeight: 0.62, milWeight: 1.38, diploWeight: 0.55, aggro: 0.92, blitz: 0.45 },
+    { id: 'turtle', name: '防衛籠城型（城郭強化・反撃）', econWeight: 1.25, milWeight: 0.95, diploWeight: 1.1, aggro: 0.24, blitz: 0.0 },
+  ];
+  const makeRng = seed => {
+    let a = seed >>> 0;
+    return () => {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+  const runsPerStyle = 80;
+  const maxTurns = 120;
+  const targetCastles = 12;
+  return styles.map((st, sIdx) => {
+    let wins = 0, defeats = 0, stalls = 0, winTurnSum = 0;
+    for (let r = 0; r < runsPerStyle; r++) {
+      const rng = makeRng(baseSeed + sIdx * 997 + r * 31);
+      let castles = 1, economy = 100, troops = 800, enemyPower = 620 * enemyMult, turn = 0;
+      while (turn < maxTurns && castles > 0 && castles < targetCastles) {
+        turn++;
+        const income = (castles * 38 + economy * 0.52) * st.econWeight * econMult;
+        const upkeep = troops * 0.032 * upkeepMult;
+        const net = income - upkeep;
+        economy = Math.max(40, economy + (net > 0 ? net * 0.38 : net * 0.25));
+        troops = Math.max(120, troops + Math.max(-180, net * 1.45 * st.milWeight));
+        enemyPower += (42 + turn * 2.1 + castles * 16) * enemyMult;
+        const attackChance = st.aggro + (turn <= 16 ? st.blitz : 0);
+        if (rng() < attackChance) {
+          const effPlayer = troops * (0.9 + rng() * 0.28) * (1 + (st.diploWeight - 1) * 0.16);
+          const effEnemy = (enemyPower / Math.max(1, targetCastles - castles)) * (0.85 + rng() * 0.35);
+          if (effPlayer > effEnemy) {
+            castles++;
+            troops = Math.max(150, troops * 0.74);
+            enemyPower = Math.max(300, enemyPower * 0.9);
+          } else {
+            troops = Math.max(100, troops * 0.62);
+            if (rng() < 0.28) castles = Math.max(0, castles - 1);
+          }
+        } else if (rng() < 0.14 * enemyMult) {
+          const defBonus = st.id === 'turtle' ? 1.38 : 1.08;
+          if (troops * defBonus < (enemyPower / Math.max(1, targetCastles - castles)) * 0.85) {
+            castles = Math.max(0, castles - 1);
+            troops = Math.max(100, troops * 0.7);
+          }
+        }
+      }
+      if (castles >= targetCastles) { wins++; winTurnSum += turn; }
+      else if (castles <= 0) defeats++;
+      else stalls++;
+    }
+    return {
+      id: st.id,
+      name: st.name,
+      runs: runsPerStyle,
+      winRate: Number(((wins / runsPerStyle) * 100).toFixed(1)),
+      defeatRate: Number(((defeats / runsPerStyle) * 100).toFixed(1)),
+      stallRate: Number(((stalls / runsPerStyle) * 100).toFixed(1)),
+      avgWinTurns: wins ? Number((winTurnSum / wins).toFixed(1)) : 0,
+    };
+  });
+}
+
+function runBrowserBattleSimulator(iterations = 500, baseSeed = 20261214, maxTicks = 400, ov = state.simOverrides) {
+  const cavAtk = Number(ov?.cavAtk ?? 20);
+  const rangedAtk = Number(ov?.rangedAtk ?? 19);
   const units = [
     { id: 'ashigaru', hp: 100, atk: 14, def: 8, range: 1, speed: 3.0, morale: 100 },
     { id: 'yari', hp: 110, atk: 15, def: 10, range: 1.5, speed: 2.7, morale: 105 },
-    { id: 'cavalry', hp: 120, atk: 20, def: 9, range: 1, speed: 4.8, morale: 110 },
-    { id: 'bow', hp: 80, atk: 16, def: 5, range: 6, speed: 3.2, morale: 90 },
-    { id: 'matchlock', hp: 78, atk: 22, def: 4, range: 5.5, speed: 2.6, morale: 92 },
+    { id: 'cavalry', hp: 120, atk: cavAtk, def: 9, range: 1, speed: 4.8, morale: 110 },
+    { id: 'bow', hp: 80, atk: Math.max(8, rangedAtk - 3), def: 5, range: 6, speed: 3.2, morale: 90 },
+    { id: 'matchlock', hp: 78, atk: Math.max(10, rangedAtk + 3), def: 4, range: 5.5, speed: 2.6, morale: 92 },
   ];
   const counter = {
     yari: { cavalry: 1.45, ashigaru: 1.05 },
@@ -325,6 +401,7 @@ function runBrowserBattleSimulator(iterations = 500, baseSeed = 20261214, maxTic
       issues.push({ severity: 'warn', category: 'balance-skew', message: `兵種 "${id}" の勝率が偏っています (${rate}%)`, suggestion: '相性倍率や攻撃力を調整してください。' });
     }
   }
+  const campaignPlaystyles = runBrowserCampaignPlaystyles(baseSeed, ov);
   const score = Math.max(0, 100 - issues.length * 8);
   return {
     toolId: 'game-simulator',
@@ -333,7 +410,7 @@ function runBrowserBattleSimulator(iterations = 500, baseSeed = 20261214, maxTic
     score,
     grade: score >= 92 ? 'S' : score >= 82 ? 'A' : score >= 70 ? 'B' : 'C',
     status: issues.length ? 'warn' : 'pass',
-    summary: `[スマホ実行] ${iterations} 戦を ${elapsedMs}ms で自動プレイ検証 (平均 ${(totalTicks / iterations).toFixed(1)} tick / タイムアウト ${((timeouts / iterations) * 100).toFixed(1)}%)`,
+    summary: `[What-If実行] ${iterations} 戦 + 天下統一6戦法を ${elapsedMs}ms で検証 (平均 ${(totalTicks / iterations).toFixed(1)} tick)`,
     issueCounts: { error: 0, warn: issues.length, info: 0 },
     metrics: {
       iterations,
@@ -344,7 +421,7 @@ function runBrowserBattleSimulator(iterations = 500, baseSeed = 20261214, maxTic
       timeoutRate: Number(((timeouts / iterations) * 100).toFixed(2)),
     },
     issues,
-    details: { unitWinRates },
+    details: { unitWinRates, campaignPlaystyles },
   };
 }
 
@@ -554,9 +631,25 @@ function buildAiFixPromptText() {
   return lines.join('\n');
 }
 
+function loadLocalIgnoredIssues() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem('ky_ignored_issues_v1') || '[]'));
+  } catch {
+    return new Set();
+  }
+}
+
+function addLocalIgnoredIssue(key) {
+  const set = loadLocalIgnoredIssues();
+  set.add(key);
+  localStorage.setItem('ky_ignored_issues_v1', JSON.stringify([...set]));
+}
+
 function renderIssues(issues = [], toolName = '') {
-  if (!issues.length) return `<p class="muted">問題は検出されていません。</p>`;
-  return `<div class="issue-list">${issues.slice(0, 50).map(i => {
+  const ignored = loadLocalIgnoredIssues();
+  const visible = issues.filter(i => !ignored.has(makeIssueKey(toolName || state.activeView, i)));
+  if (!visible.length) return `<p class="muted">問題は検出されていません（または無視済み）。</p>`;
+  return `<div class="issue-list">${visible.slice(0, 50).map(i => {
     const key = makeIssueKey(toolName || state.activeView, i);
     const checked = state.selectedIssues.has(key) ? 'checked' : '';
     return `
@@ -564,10 +657,13 @@ function renderIssues(issues = [], toolName = '') {
       <div class="row" style="align-items:flex-start;gap:8px;flex-wrap:nowrap">
         <input type="checkbox" class="issue-pick-chk" data-issue-key="${esc(key)}" data-issue-tool="${esc(toolName || state.activeView)}" data-issue-sev="${esc(i.severity || 'info')}" data-issue-file="${esc(i.file || '')}" data-issue-line="${esc(i.line || '')}" data-issue-msg="${esc(i.message || '')}" data-issue-sug="${esc(i.suggestion || '')}" data-issue-snip="${esc(i.snippet || '')}" ${checked} style="margin-top:3px;width:18px;height:18px;flex-shrink:0">
         <div style="flex:1;min-width:0">
-          <div class="issue-meta">
-            <strong class="sev-${esc(i.severity)}">[${esc(i.severity).toUpperCase()}]</strong>
-            ${i.category ? `<span>${esc(i.category)}</span>` : ''}
-            ${i.file ? ` · <code>${esc(i.file)}${i.line ? `:${i.line}` : ''}</code>` : ''}
+          <div class="row space-between" style="gap:6px">
+            <div class="issue-meta">
+              <strong class="sev-${esc(i.severity)}">[${esc(i.severity).toUpperCase()}]</strong>
+              ${i.category ? `<span>${esc(i.category)}</span>` : ''}
+              ${i.file ? ` · <code>${esc(i.file)}${i.line ? `:${i.line}` : ''}</code>` : ''}
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" data-ignore-issue-key="${esc(key)}" title="誤検知・意図済みの項目を無視リストに追加">🙈 無視</button>
           </div>
           <div class="issue-msg">${esc(i.message)}</div>
           ${i.suggestion ? `<div class="issue-sug">💡 ${esc(i.suggestion)}</div>` : ''}
@@ -690,6 +786,22 @@ function renderToolView(toolId) {
   if (toolId === 'tech-library') {
     const { articles, notes, categories } = getMergedLibraryData(rep);
     const favCats = categories.filter(c => c.is_favorite);
+    const recs = rep?.details?.recommendedForIssues || [];
+    if (recs.length) {
+      html += `
+        <div class="card" style="border-color:#3b82f6">
+          <h3 style="margin:0 0 8px">🎯 現在のプロジェクト課題に効くおすすめ記事（自動マッチング）</h3>
+          <div class="issue-list">
+            ${recs.map(r => `
+              <div class="issue-item info">
+                <div class="issue-meta"><strong style="color:#60a5fa">${esc(r.reason)}</strong> · ${esc(r.source_name || '')}</div>
+                <div class="issue-msg"><a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:none">${esc(r.title)}</a></div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
     html += `
       <div class="card">
         <div class="row space-between" style="margin-bottom:8px">
@@ -818,6 +930,32 @@ function renderToolView(toolId) {
   }
 
   if (toolId === 'visual-validator') {
+    const autoDiffs = rep?.details?.autoVisualDiffs || [];
+    if (autoDiffs.length) {
+      html += `
+        <div class="card" style="border-color:#f59e0b">
+          <h3 style="margin-top:0">🔍 ビルド間 自動Visual Diff（直近2ビルドのトップ変化画面）</h3>
+          <p class="muted" style="margin-top:0">${esc(autoDiffs[0].prevBuild)} → ${esc(autoDiffs[0].currBuild)} の同名スクショを自動比較し、変化が大きい上位画面を抽出しています。</p>
+          <div class="table-scroll">
+          <table>
+            <thead><tr><th>画面ファイル</th><th>前スコア</th><th>後スコア</th><th>差分</th><th>輝度変化</th><th>変化指数</th></tr></thead>
+            <tbody>
+              ${autoDiffs.map(d => `
+                <tr>
+                  <td><code>${esc(d.file)}</code></td>
+                  <td>${d.prevScore}</td>
+                  <td><strong>${d.currScore}</strong></td>
+                  <td class="${d.scoreDelta <= -10 ? 'sev-warn' : d.scoreDelta > 0 ? 'grade-S' : ''}">${d.scoreDelta >= 0 ? '+' : ''}${d.scoreDelta}</td>
+                  <td>${d.lumDelta >= 0 ? '+' : ''}${d.lumDelta}</td>
+                  <td><strong>${d.changeIndex}</strong></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          </div>
+        </div>
+      `;
+    }
     html += `
       <div class="card">
         <h3 style="margin-top:0">スマホ対応 Visual Inspector（オフライン画像数値化）</h3>
@@ -962,6 +1100,27 @@ function renderToolView(toolId) {
         </div>
       </div>
     `;
+    if (toolId === 'ai-behavior-inspector' && rep?.details?.extractedParams?.length) {
+      html += `
+        <div class="card">
+          <h3 style="margin-top:0">📊 C#コードから抽出したAI実パラメータ数値 (${rep.details.extractedParams.length}件)</h3>
+          <div class="table-scroll">
+          <table>
+            <thead><tr><th>スクリプト</th><th>パラメータ名</th><th>設定値</th></tr></thead>
+            <tbody>
+              ${rep.details.extractedParams.map(p => `
+                <tr>
+                  <td><code>${esc(p.file)}</code></td>
+                  <td><strong>${esc(p.name)}</strong></td>
+                  <td><code>${esc(p.value)}</code></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          </div>
+        </div>
+      `;
+    }
   }
 
   if (toolId === 'model-auditor' && rep?.details?.primitiveHotFiles?.length) {
@@ -1081,13 +1240,24 @@ function renderToolView(toolId) {
   if (toolId === 'game-simulator') {
     const unitWinRates = rep?.details?.unitWinRates || {};
     const playstyles = rep?.details?.campaignPlaystyles || [];
+    const ov = state.simOverrides;
     html += `
       <div class="card">
-        <h3 style="margin-top:0">大量自動プレイ結果・実行</h3>
+        <h3 style="margin-top:0">🎛️ リアルタイム What-If バランス調整シミュレーター</h3>
+        <p class="muted" style="margin-top:0">スライダーを動かして「内政・維持費・敵成長・兵種攻撃力」を変えた時の勝率変化をその場で確認し、理想のバランスをそのままAI修正プロンプトへ送れます。</p>
+        <div class="form-grid" style="margin-bottom:12px">
+          <label class="field"><span>内政収入倍率: <strong id="valEconMult">${ov.econMult.toFixed(2)}x</strong></span><input type="range" id="slEconMult" min="0.5" max="1.8" step="0.05" value="${ov.econMult}"></label>
+          <label class="field"><span>兵士維持費倍率: <strong id="valUpkeepMult">${ov.upkeepMult.toFixed(2)}x</strong></span><input type="range" id="slUpkeepMult" min="0.5" max="1.8" step="0.05" value="${ov.upkeepMult}"></label>
+          <label class="field"><span>敵勢力成長倍率: <strong id="valEnemyMult">${ov.enemyMult.toFixed(2)}x</strong></span><input type="range" id="slEnemyMult" min="0.6" max="1.6" step="0.05" value="${ov.enemyMult}"></label>
+          <label class="field"><span>騎馬 攻撃力: <strong id="valCavAtk">${ov.cavAtk}</strong></span><input type="range" id="slCavAtk" min="12" max="32" step="1" value="${ov.cavAtk}"></label>
+          <label class="field"><span>弓・鉄砲 基準攻撃力: <strong id="valRangedAtk">${ov.rangedAtk}</strong></span><input type="range" id="slRangedAtk" min="12" max="32" step="1" value="${ov.rangedAtk}"></label>
+        </div>
         <div class="row" style="margin-bottom:12px">
           <label>試行回数 <input type="number" id="simIter" value="500" min="10" max="5000" style="width:90px"></label>
           <label>シード <input type="number" id="simSeed" value="20261214" style="width:110px"></label>
-          <button id="btnRunSim" class="btn btn-primary">⚔️ 自動プレイ実行</button>
+          <button id="btnRunWhatIf" class="btn btn-primary">🎛️ スライダー値で即再シミュ</button>
+          <button id="btnSendBalanceToAi" class="btn btn-secondary">🤖 このバランスをAIへ指示</button>
+          <button id="btnRunSim" class="btn btn-ghost">⚔️ 標準値で再実行</button>
         </div>
         ${playstyles.length ? `
           <h4 style="margin:12px 0 8px">🏯 天下統一モード プレイスタイル別勝率検証（Codexバランス調整用）</h4>
@@ -1192,7 +1362,7 @@ function renderToolView(toolId) {
           <h3 style="margin-top:0">解析済み画像 (${rep.details.images.length}件)</h3>
           <div class="table-scroll">
           <table>
-            <thead><tr><th>ファイル</th><th>種別</th><th>解像度</th><th>サイズ</th><th>スコア</th><th>輝度/SD</th></tr></thead>
+            <thead><tr><th>ファイル</th><th>種別</th><th>解像度</th><th>サイズ</th><th>スコア</th><th>輝度/SD</th><th>図地/安全/色覚/立体</th></tr></thead>
             <tbody>
               ${rep.details.images.map(img => `
                 <tr>
@@ -1202,6 +1372,7 @@ function renderToolView(toolId) {
                   <td>${esc(img.fileSizeFormatted)}</td>
                   <td><strong>${img.visualScore ?? '-'}</strong></td>
                   <td>${img.metrics ? `${img.metrics.avgLuminance}/${img.metrics.contrastStd}` : '-'}</td>
+                  <td>${img.metrics && img.metrics.figureGroundScore !== undefined ? `${img.metrics.figureGroundScore}/${img.metrics.safeAreaScore}/${img.metrics.colorblindScore}/${img.metrics.lightingDepthScore}` : '-'}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -1244,6 +1415,25 @@ function bindToolEvents(toolId) {
         state.selectedIssues.delete(key);
       }
       updateSelectedIssueBadge();
+    };
+  });
+
+  document.querySelectorAll('[data-ignore-issue-key]').forEach(btn => {
+    btn.onclick = async () => {
+      const key = btn.dataset.ignoreIssueKey;
+      addLocalIgnoredIssue(key);
+      state.selectedIssues.delete(key);
+      updateSelectedIssueBadge();
+      if (!state.staticMode) {
+        try {
+          await api('./api/issues/ignore', {
+            method: 'POST',
+            body: JSON.stringify({ project: state.registry.activeProjectId, key }),
+          });
+        } catch {}
+      }
+      setStatus('この項目を無視リストに追加しました', false);
+      renderMain();
     };
   });
 
@@ -1580,30 +1770,86 @@ function bindToolEvents(toolId) {
     };
   }
 
-  if (toolId === 'game-simulator' && $('#btnRunSim')) {
-    $('#btnRunSim').onclick = async () => {
-      const iterations = Number($('#simIter').value || 500);
-      const seed = Number($('#simSeed').value || 20261214);
-      if (state.staticMode) {
-        setStatus(`スマホ内で ${iterations} 戦シミュレーション中…`, true);
-        const rep = runBrowserBattleSimulator(iterations, seed);
+  if (toolId === 'game-simulator') {
+    const bindSlider = (id, labelId, key, fmt) => {
+      const el = $(id);
+      if (!el) return;
+      el.oninput = () => {
+        state.simOverrides[key] = Number(el.value);
+        if ($(labelId)) $(labelId).textContent = fmt(state.simOverrides[key]);
+      };
+    };
+    bindSlider('#slEconMult', '#valEconMult', 'econMult', v => `${v.toFixed(2)}x`);
+    bindSlider('#slUpkeepMult', '#valUpkeepMult', 'upkeepMult', v => `${v.toFixed(2)}x`);
+    bindSlider('#slEnemyMult', '#valEnemyMult', 'enemyMult', v => `${v.toFixed(2)}x`);
+    bindSlider('#slCavAtk', '#valCavAtk', 'cavAtk', v => String(v));
+    bindSlider('#slRangedAtk', '#valRangedAtk', 'rangedAtk', v => String(v));
+
+    if ($('#btnRunWhatIf')) {
+      $('#btnRunWhatIf').onclick = () => {
+        const iterations = Number($('#simIter').value || 500);
+        const seed = Number($('#simSeed').value || 20261214);
+        setStatus(`What-If バランスで ${iterations}戦 + 6戦法シミュ実行中…`, true);
+        const rep = runBrowserBattleSimulator(iterations, seed, 400, state.simOverrides);
         updateInMemoryReport(rep);
         renderSidebar();
         renderMain();
-        setStatus(`スマホ自動プレイ完了 (${rep.metrics.elapsedMs}ms)`, false);
-        return;
-      }
-      setStatus('大量自動プレイ実行中…', true);
-      await api('./api/run', {
-        method: 'POST',
-        body: JSON.stringify({
-          toolId: 'game-simulator',
-          project: state.registry.activeProjectId,
-          options: { iterations, seed },
-        }),
-      });
-      await refreshAll();
-    };
+        setStatus(`What-If 検証完了 (${rep.metrics.elapsedMs}ms)`, false);
+      };
+    }
+
+    if ($('#btnSendBalanceToAi')) {
+      $('#btnSendBalanceToAi').onclick = () => {
+        const ov = state.simOverrides;
+        const rep = getReport('game-simulator');
+        const stylesText = (rep?.details?.campaignPlaystyles || [])
+          .map(p => `${p.name}: 勝率${p.winRate}% (平均${p.avgWinTurns || '-'}T)`)
+          .join(' / ');
+        const unitsText = Object.entries(rep?.details?.unitWinRates || {})
+          .map(([id, st]) => `${id}:${st.winRate}%`)
+          .join(', ');
+        const key = 'KY Game Simulator|warn|BalanceTuning|0|WhatIfTarget';
+        state.selectedIssues.set(key, {
+          toolName: 'KY Game Simulator (What-If目標バランス)',
+          severity: 'warn',
+          file: 'Campaign & Unit Balance Config',
+          line: '',
+          message: `目標バランス倍率: 内政収入=${ov.econMult.toFixed(2)}x, 兵士維持費=${ov.upkeepMult.toFixed(2)}x, 敵成長=${ov.enemyMult.toFixed(2)}x, 騎馬攻撃力=${ov.cavAtk}, 弓鉄砲基準攻撃力=${ov.rangedAtk}`,
+          suggestion: `この設定でのシミュ結果 => [${stylesText || '未計測'}] / 兵種勝率 [${unitsText || '未計測'}]。実ゲームの定数テーブルへ段階的に反映し、勝率が極端に偏らないか検証してください。`,
+          snippet: '',
+        });
+        updateSelectedIssueBadge();
+        $('#pbOutputText').value = buildAiFixPromptText();
+        $('#promptBuilderModal').showModal();
+      };
+    }
+
+    if ($('#btnRunSim')) {
+      $('#btnRunSim').onclick = async () => {
+        const iterations = Number($('#simIter').value || 500);
+        const seed = Number($('#simSeed').value || 20261214);
+        state.simOverrides = { econMult: 1.0, upkeepMult: 1.0, enemyMult: 1.0, cavAtk: 20, rangedAtk: 19 };
+        if (state.staticMode) {
+          setStatus(`スマホ内で ${iterations} 戦シミュレーション中…`, true);
+          const rep = runBrowserBattleSimulator(iterations, seed, 400, state.simOverrides);
+          updateInMemoryReport(rep);
+          renderSidebar();
+          renderMain();
+          setStatus(`スマホ自動プレイ完了 (${rep.metrics.elapsedMs}ms)`, false);
+          return;
+        }
+        setStatus('大量自動プレイ実行中…', true);
+        await api('./api/run', {
+          method: 'POST',
+          body: JSON.stringify({
+            toolId: 'game-simulator',
+            project: state.registry.activeProjectId,
+            options: { iterations, seed },
+          }),
+        });
+        await refreshAll();
+      };
+    }
   }
 
   if (toolId === 'regression-tester' && $('#btnCompareSnap') && !state.staticMode) {
@@ -1800,7 +2046,7 @@ $('#btnRunAll').onclick = async () => {
     setStatus('スマホ一括検証完了（実機FPS + 500戦シミュ + 図書館再集計）', false);
     return;
   }
-  setStatus('全17ツールを一括実行中…', true);
+  setStatus('全18ツールを一括実行中…', true);
   try {
     await api('./api/run', { method: 'POST', body: JSON.stringify({ toolId: 'all', project: state.registry.activeProjectId }) });
     await refreshAll();
