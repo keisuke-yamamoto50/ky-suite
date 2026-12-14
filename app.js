@@ -490,35 +490,67 @@ function updateSelectedIssueBadge() {
 }
 
 function buildAiFixPromptText() {
-  const projectName = state.data?.project?.name || 'Project';
+  const proj = state.data?.project || { name: 'Project', type: 'unity-pwa' };
   const mode = $('#pbTargetAi')?.value || 'general';
   const extra = ($('#pbExtraNote')?.value || '').trim();
   const items = [...state.selectedIssues.values()];
-
-  const headerByMode = {
-    general: `以下の QA 課題を「${projectName}」で修正してください。原因を確認し、安全な修正を適用したうえで検証結果を報告してください。`,
-    codex: `You are fixing QA issues in "${projectName}". Inspect each file/line below, apply clean minimal fixes without breaking existing behavior, and verify compilation/tests.`,
-    minimal: `「${projectName}」の以下の課題について、既存仕様・UIレイアウトを壊さない最小差分で修正してください。`,
-  };
-
-  const lines = [headerByMode[mode] || headerByMode.general];
-  if (extra) lines.push(`追加制約: ${extra}`);
-  lines.push('');
+  const isUnity = String(proj.type || '').includes('unity');
 
   if (items.length === 0) {
-    lines.push('（※ まだ課題がチェックされていません。「⚠️ 全ツールのErrorを一括選択」を押すか、各ツールの課題にチェックを入れてください）');
-  } else {
-    lines.push(`## 修正対象リスト (${items.length}件)`);
-    items.forEach((it, idx) => {
-      const loc = it.file ? `\`${it.file}${it.line ? `:${it.line}` : ''}\`` : 'プロジェクト全体';
-      lines.push(`${idx + 1}. **[${String(it.severity || 'warn').toUpperCase()}] [${it.toolName}]** ${loc}`);
-      lines.push(`   - 症状: ${it.message}`);
-      if (it.suggestion) lines.push(`   - 修正方針: ${it.suggestion}`);
-    });
-    lines.push('');
-    lines.push('## 修正後の確認');
-    lines.push('- 修正完了後、該当箇所のビルド/テストおよび `node E:\\Unity\\KY-Suite\\ky.mjs run all` で課題が解消されたことを確認してください。');
+    return '（※ まだ課題がチェックされていません。「⚠️ 全ツールのErrorを一括選択」を押すか、各ツールの課題にチェックを入れてください）';
   }
+
+  const lines = [];
+  lines.push(`# 開発指示書（KY-Suite QA 修正依頼）: ${proj.name}`);
+  lines.push('');
+  lines.push('## 0. ミッション & プロジェクト前提');
+  lines.push(`- 対象プロジェクト: **${proj.name}** (種別: \`${proj.type}\`)`);
+  lines.push(`- モード: ${mode === 'codex' ? 'Codex / CLI 実装・テスト重視' : mode === 'minimal' ? '最小差分・副作用ゼロ重視' : '汎用エージェント (Antigravity / Codex / Claude)'}`);
+  if (extra) lines.push(`- ユーザー追加制約: **${extra}**`);
+  lines.push('');
+
+  lines.push('## 1. 絶対厳守の制約・禁止事項 (Guardrails)');
+  if (isUnity) {
+    lines.push('- **Unity / WebGL 規約**: `Update()` / `FixedUpdate()` 内で `GetComponent`・LINQ・新規コレクション確保などの GC アロケーションを増やさないこと。');
+    lines.push('- **Unity fake-null 対策**: `UnityEngine.Object` に対する `??` / `?.` 演算子を使わず、明示的に `== null` / `!= null` で判定すること。');
+    lines.push('- **フレームレート非依存**: 移動・補間・アニメーションは `Time.deltaTime` / `Time.fixedDeltaTime` を用いること。');
+    lines.push('- **Scene / Prefab 保護**: `.unity` / `.prefab` YAML を直接手編集して壊さないこと（C# コード修正を原則とする）。新規ファイル作成時は `.meta` 整合性に注意すること。');
+  }
+  lines.push('- **テスト改ざん禁止 (Anti-Reward-Hacking)**: テストやアサートを弱めたり削除して通すことは厳禁。必ず実装側の根本原因を修正すること。');
+  lines.push('- **誤検知の扱い**: 静的解析の誤検知（実際には安全・意図済み）であれば無理に書き換えず、根拠を報告してスキップすること。');
+  lines.push('');
+
+  lines.push(`## 2. 対象課題リスト (${items.length}件)`);
+  items.forEach((it, idx) => {
+    const loc = it.file ? `\`${it.file}${it.line ? `:${it.line}` : ''}\`` : 'プロジェクト全体';
+    lines.push(`### 課題 ${idx + 1}: [${String(it.severity || 'warn').toUpperCase()}] ${loc}`);
+    lines.push(`- 検出ツール: ${it.toolName}`);
+    lines.push(`- 観測された問題 (OBSERVED): ${it.message}`);
+    if (it.suggestion) lines.push(`- 推奨修正方針: ${it.suggestion}`);
+    if (it.snippet) {
+      lines.push('- 該当コード抜粋:');
+      lines.push('```csharp');
+      lines.push(it.snippet);
+      lines.push('```');
+    }
+    lines.push('');
+  });
+
+  lines.push('## 3. 実行ワークフロー（この順番を厳守: PLAN -> EXPLORE -> EXECUTE -> VERIFY）');
+  lines.push('1. **Phase 1: 診断とトリアージ（まだ編集しない）**');
+  lines.push('   - 該当ファイルの前後コードを読み、「本物のバグ (VERIFIED)」か「誤検知 (FALSE POSITIVE)」かを1件ずつ判定する。');
+  lines.push('   - 影響範囲（関連クラス・セーブデータ互換性・他モードへの波及）を3行以内で整理する。');
+  lines.push('2. **Phase 2: 最小安全な修正実装**');
+  lines.push('   - 本物のバグのみ、既存仕様や公開シグネチャを壊さない最小差分で修正する（無関係なリファクタリング禁止）。');
+  lines.push('3. **Phase 3: 厳格な検証と証跡報告 (Definition of Done)**');
+  lines.push('   - コンパイルエラー・警告0件を確認し、既存テスト（および可能なら再現テスト）を実行する。');
+  lines.push('   - `node E:\\Unity\\KY-Suite\\ky.mjs run all` を再実行し、対象課題の解消と回帰（Regression）がないことを確認する。');
+  lines.push('');
+  lines.push('## 4. 最終報告フォーマット（必須）');
+  lines.push('- **修正した課題**: ファイル名・行番号・変更理由の要約');
+  lines.push('- **誤検知として触らなかった課題**: 項目名と安全である根拠');
+  lines.push('- **検証証跡**: 実行したビルド/テストコマンドと結果（Pass/Fail・スコア変化）');
+  lines.push('- **残存リスク / 副作用チェック**: 隣接機能への影響有無');
   return lines.join('\n');
 }
 
@@ -530,7 +562,7 @@ function renderIssues(issues = [], toolName = '') {
     return `
     <div class="issue-item ${esc(i.severity)}">
       <div class="row" style="align-items:flex-start;gap:8px;flex-wrap:nowrap">
-        <input type="checkbox" class="issue-pick-chk" data-issue-key="${esc(key)}" data-issue-tool="${esc(toolName || state.activeView)}" data-issue-sev="${esc(i.severity || 'info')}" data-issue-file="${esc(i.file || '')}" data-issue-line="${esc(i.line || '')}" data-issue-msg="${esc(i.message || '')}" data-issue-sug="${esc(i.suggestion || '')}" ${checked} style="margin-top:3px;width:18px;height:18px;flex-shrink:0">
+        <input type="checkbox" class="issue-pick-chk" data-issue-key="${esc(key)}" data-issue-tool="${esc(toolName || state.activeView)}" data-issue-sev="${esc(i.severity || 'info')}" data-issue-file="${esc(i.file || '')}" data-issue-line="${esc(i.line || '')}" data-issue-msg="${esc(i.message || '')}" data-issue-sug="${esc(i.suggestion || '')}" data-issue-snip="${esc(i.snippet || '')}" ${checked} style="margin-top:3px;width:18px;height:18px;flex-shrink:0">
         <div style="flex:1;min-width:0">
           <div class="issue-meta">
             <strong class="sev-${esc(i.severity)}">[${esc(i.severity).toUpperCase()}]</strong>
@@ -1206,6 +1238,7 @@ function bindToolEvents(toolId) {
           line: chk.dataset.issueLine,
           message: chk.dataset.issueMsg,
           suggestion: chk.dataset.issueSug,
+          snippet: chk.dataset.issueSnip || '',
         });
       } else {
         state.selectedIssues.delete(key);
@@ -1813,6 +1846,7 @@ $('#btnSelectAllErrors').onclick = () => {
           line: i.line || '',
           message: i.message || '',
           suggestion: i.suggestion || '',
+          snippet: i.snippet || '',
         });
       }
     }
