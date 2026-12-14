@@ -345,9 +345,11 @@ function getReport(toolId) {
 
 function loadLocalLibOverlay() {
   try {
-    return JSON.parse(localStorage.getItem('ky_tech_library_local_v1') || '{"articles":[],"notes":[],"evals":{}}');
+    const parsed = JSON.parse(localStorage.getItem('ky_tech_library_local_v1') || '{"articles":[],"notes":[],"evals":{},"favCategories":{}}');
+    if (!parsed.favCategories) parsed.favCategories = {};
+    return parsed;
   } catch {
-    return { articles: [], notes: [], evals: {} };
+    return { articles: [], notes: [], evals: {}, favCategories: {} };
   }
 }
 
@@ -363,7 +365,12 @@ function getMergedLibraryData(rep) {
   });
   const mergedArticles = [...overlay.articles, ...baseArticles];
   const mergedNotes = [...overlay.notes, ...(rep?.details?.notes || [])];
-  return { articles: mergedArticles, notes: mergedNotes };
+  const baseCats = (rep?.details?.categories || []).map(c => {
+    const hasLocal = Object.prototype.hasOwnProperty.call(overlay.favCategories, c.name);
+    return { ...c, is_favorite: hasLocal ? overlay.favCategories[c.name] : Boolean(c.is_favorite) };
+  });
+  baseCats.sort((a, b) => Number(b.is_favorite) - Number(a.is_favorite) || (b.count || 0) - (a.count || 0));
+  return { articles: mergedArticles, notes: mergedNotes, categories: baseCats };
 }
 
 function renderSidebar() {
@@ -526,14 +533,39 @@ function renderToolView(toolId) {
   `;
 
   if (toolId === 'tech-library') {
-    const { articles, notes } = getMergedLibraryData(rep);
+    const { articles, notes, categories } = getMergedLibraryData(rep);
+    const favCats = categories.filter(c => c.is_favorite);
     html += `
       <div class="card">
         <div class="row space-between" style="margin-bottom:8px">
           <h3 style="margin:0">📚 AI技術図書館（スマホ＆PC両対応・オフライン完結）</h3>
           <button id="btnExportLibJson" class="btn btn-sm btn-secondary">💾 JSON書出</button>
         </div>
-        <p class="muted" style="margin-top:0">${state.staticMode ? 'スマホ単体モード：追加した記事・評価・検証ノートは端末内に永続保存されます。' : 'PCライブモード：変更はローカル SQLite (KYTechLibrary) へ直接保存されます。'}</p>
+        <p class="muted" style="margin-top:0">${state.staticMode ? 'スマホ単体モード：追加した記事・評価・お気に入りカテゴリ・検証ノートは端末内に永続保存されます。' : 'PCライブモード：変更はローカル SQLite (KYTechLibrary) へ直接保存されます。'}</p>
+
+        <div style="margin-bottom:12px">
+          <div style="font-size:12px;color:#f59e0b;font-weight:600;margin-bottom:6px">⭐ お気に入りカテゴリ（タップで絞り込み / ☆でピン留め）</div>
+          <div class="row" style="gap:6px;margin-bottom:8px">
+            <button class="btn btn-sm btn-secondary" data-lib-cat-filter="">すべて</button>
+            ${favCats.length ? favCats.map(c => `
+              <span class="row" style="gap:2px;background:var(--panel-2);border:1px solid #f59e0b;border-radius:8px;padding:2px 6px">
+                <button class="btn btn-sm btn-ghost" style="padding:2px 6px" data-lib-cat-filter="${esc(c.name)}">${esc(c.name)} (${c.count || 0})</button>
+                <button class="btn btn-sm btn-ghost" style="padding:2px 4px;color:#f59e0b" data-lib-cat-fav="${esc(c.name)}" data-next="0">★</button>
+              </span>
+            `).join('') : '<span class="muted" style="font-size:12px">下の「すべてのカテゴリ」から ☆ を押して登録できます</span>'}
+          </div>
+          <details>
+            <summary class="muted" style="cursor:pointer;font-size:12px">すべてのカテゴリ (${categories.length}件) を表示・お気に入り登録</summary>
+            <div class="row" style="gap:6px;margin-top:8px">
+              ${categories.map(c => `
+                <span class="row" style="gap:2px;background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:2px 6px">
+                  <button class="btn btn-sm btn-ghost" style="padding:2px 6px" data-lib-cat-filter="${esc(c.name)}">${esc(c.name)} (${c.count || 0})</button>
+                  <button class="btn btn-sm btn-ghost" style="padding:2px 4px;color:#f59e0b" data-lib-cat-fav="${esc(c.name)}" data-next="${c.is_favorite ? '0' : '1'}">${c.is_favorite ? '★' : '☆'}</button>
+                </span>
+              `).join('')}
+            </div>
+          </details>
+        </div>
 
         <details style="margin-bottom:12px">
           <summary class="btn btn-primary btn-sm" style="display:inline-block;list-style:none">＋ 記事URLを手動登録</summary>
@@ -573,7 +605,8 @@ function renderToolView(toolId) {
         <div id="libArticleList" class="issue-list">
           ${articles.length ? articles.map(a => `
             <div class="issue-item"
-                 data-lib-text="${esc((a.title + ' ' + (a.summary || '') + ' ' + (a.source_name || '')).toLowerCase())}"
+                 data-lib-text="${esc((a.title + ' ' + (a.summary || '') + ' ' + (a.source_name || '') + ' ' + (a.categories || a.category || '')).toLowerCase())}"
+                 data-lib-cats="${esc(String(a.categories || a.category || 'その他'))}"
                  data-lib-fav="${a.is_favorite ? '1' : '0'}"
                  data-lib-later="${a.is_read_later ? '1' : '0'}"
                  data-lib-rate="${a.rating || 0}"
@@ -1021,21 +1054,43 @@ function bindToolEvents(toolId) {
   }
 
   if (toolId === 'tech-library') {
+    let selectedCat = '';
     const applyLibFilter = () => {
       const q = ($('#libSearchInput')?.value || '').trim().toLowerCase();
       const flt = $('#libFilterSelect')?.value || 'all';
       document.querySelectorAll('#libArticleList [data-lib-text]').forEach(el => {
         const textOk = !q || el.dataset.libText.includes(q);
+        const catOk = !selectedCat || (el.dataset.libCats || '').split(',').map(s => s.trim()).includes(selectedCat);
         const fltOk = flt === 'all'
           || (flt === 'fav' && el.dataset.libFav === '1')
           || (flt === 'later' && el.dataset.libLater === '1')
           || (flt === 'high' && Number(el.dataset.libRate) >= 4)
           || (flt === 'adopt' && el.dataset.libAdopt === '1');
-        el.style.display = textOk && fltOk ? '' : 'none';
+        el.style.display = textOk && catOk && fltOk ? '' : 'none';
       });
     };
     if ($('#libSearchInput')) $('#libSearchInput').oninput = applyLibFilter;
     if ($('#libFilterSelect')) $('#libFilterSelect').onchange = applyLibFilter;
+
+    document.querySelectorAll('[data-lib-cat-filter]').forEach(btn => {
+      btn.onclick = () => {
+        selectedCat = btn.dataset.libCatFilter || '';
+        applyLibFilter();
+        setStatus(selectedCat ? `カテゴリ「${selectedCat}」で絞り込み中` : 'すべてのカテゴリを表示中', false);
+      };
+    });
+
+    document.querySelectorAll('[data-lib-cat-fav]').forEach(btn => {
+      btn.onclick = () => {
+        const catName = btn.dataset.libCatFav;
+        const nextFav = btn.dataset.next === '1';
+        const ov = loadLocalLibOverlay();
+        ov.favCategories[catName] = nextFav;
+        saveLocalLibOverlay(ov);
+        setStatus(nextFav ? `⭐「${catName}」をお気に入りカテゴリに追加` : `「${catName}」のお気に入りを解除`, false);
+        renderMain();
+      };
+    });
 
     if ($('#libAddArticleForm')) {
       $('#libAddArticleForm').onsubmit = async e => {
