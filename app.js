@@ -210,7 +210,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
   const stamp = fmtShortDate(state.loadedExportedAt);
-  $('#modePill').textContent = isEncrypted ? `🔐 v5.5 (${stamp || 'AES-256'})` : `静的 v5.5 (${stamp})`;
+  $('#modePill').textContent = isEncrypted ? `🔐 v6.0 (${stamp || 'AES-256'})` : `静的 v6.0 (${stamp})`;
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   if ($('#updateBanner')) $('#updateBanner').style.display = 'none';
@@ -1534,6 +1534,29 @@ function renderToolView(toolId) {
         </div>
       </div>
     `;
+    if (toolId === 'ai-behavior-inspector' && rep?.details?.weaponHeroTable?.length) {
+      html += `
+        <div class="card">
+          <h3 style="margin-top:0">⚔️ 武器・英傑ごとのダメージ＆クールタイム自動抽出表 (${rep.details.weaponHeroTable.length}件)</h3>
+          <div class="table-scroll">
+          <table>
+            <thead><tr><th>武器 / 英傑</th><th>威力 / 数値1</th><th>CT / 射程</th><th>補足</th><th>ファイル</th></tr></thead>
+            <tbody>
+              ${rep.details.weaponHeroTable.map(w => `
+                <tr>
+                  <td><strong>${esc(w.name)}</strong></td>
+                  <td><code>${esc(w.damageOrPower)}</code></td>
+                  <td><code>${esc(w.cooldownOrRange)}</code></td>
+                  <td style="font-size:12px">${esc(w.extraNums || '-')}</td>
+                  <td><code>${esc(w.file.split('/').pop())}</code></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          </div>
+        </div>
+      `;
+    }
     if (toolId === 'ai-behavior-inspector' && rep?.details?.extractedParams?.length) {
       html += `
         <div class="card">
