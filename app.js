@@ -143,7 +143,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   const activeId = state.registry.activeProjectId || state.registry.projects[0]?.id;
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
-  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWA v4.0 (AES-256)' : '静的PWA v4.0 (閲覧+視覚検査)';
+  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWA v4.5 (AES-256)' : '静的PWA v4.5 (閲覧+視覚検査)';
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   renderSidebar();
@@ -782,6 +782,62 @@ function renderToolView(toolId) {
       </div>
     </div>
   `;
+
+  if (toolId === 'project-indexer') {
+    const impacts = rep?.details?.recentImpacts || [];
+    const topFiles = rep?.details?.topFiles || [];
+    const indexMd = rep?.details?.indexMd || '';
+    html += `
+      <div class="card" style="border-color:#3b82f6">
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">🗂️ AIトークン節約 プロジェクト索引 (PROJECT_INDEX.md)</h3>
+          <button id="btnCopyProjectIndex" class="btn btn-primary btn-sm">📋 PROJECT_INDEX.md をコピー</button>
+        </div>
+        <p class="muted" style="margin-top:0">Codex や Antigravity へ実装を依頼する前にこの索引を貼る（またはパスを伝える）と、全ファイル探索を省いてトークン消費を大幅に削減できます。</p>
+        ${indexMd ? `<details><summary class="muted" style="cursor:pointer;font-size:12px">生成済み PROJECT_INDEX.md のプレビューを開く (${indexMd.length.toLocaleString()}文字)</summary><pre class="md-box" style="margin-top:8px">${esc(indexMd)}</pre></details>` : ''}
+      </div>
+      ${impacts.length ? `
+      <div class="card">
+        <h3 style="margin-top:0">🎯 直近変更ファイルと影響範囲マップ（Impact Analyzer）</h3>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>直近変更ファイル</th><th>主クラス</th><th>役割</th><th>被参照数</th><th>影響を受ける主なファイル</th></tr></thead>
+          <tbody>
+            ${impacts.map(i => `
+              <tr>
+                <td><code>${esc(i.file)}</code></td>
+                <td><strong>${esc(i.primarySymbol)}</strong></td>
+                <td>${esc(i.role)}</td>
+                <td class="${i.impactCount >= 8 ? 'sev-warn' : ''}"><strong>${i.impactCount}件</strong></td>
+                <td style="font-size:12px">${i.referencedBy.length ? i.referencedBy.slice(0, 5).map(r => `<code>${esc(r.split('/').pop())}</code>`).join(', ') : '-'}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>` : ''}
+      ${topFiles.length ? `
+      <div class="card">
+        <h3 style="margin-top:0">📑 主要スクリプト索引（行数上位 ${topFiles.length}件）</h3>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>ファイル</th><th>行数</th><th>役割</th><th>クラス/型</th><th>主要メソッド</th></tr></thead>
+          <tbody>
+            ${topFiles.map(f => `
+              <tr>
+                <td><code>${esc(f.file)}</code></td>
+                <td>${f.lines}</td>
+                <td>${esc(f.role)}</td>
+                <td>${esc((f.types || []).slice(0, 2).join(', ') || '-')}</td>
+                <td style="font-size:12px">${esc((f.methods || []).slice(0, 4).join(', ') || '-')}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>` : ''}
+    `;
+  }
 
   if (toolId === 'tech-library') {
     const { articles, notes, categories } = getMergedLibraryData(rep);
@@ -1461,6 +1517,16 @@ function bindToolEvents(toolId) {
     };
   }
 
+  if (toolId === 'project-indexer' && $('#btnCopyProjectIndex')) {
+    $('#btnCopyProjectIndex').onclick = async () => {
+      const rep = getReport('project-indexer');
+      const md = rep?.details?.indexMd || '';
+      if (!md) return alert('PROJECT_INDEX.md がまだ生成されていません。');
+      await navigator.clipboard.writeText(md);
+      setStatus('PROJECT_INDEX.md をコピーしました（Codexへそのまま貼れます）', false);
+    };
+  }
+
   if (toolId === 'tech-library') {
     let selectedCat = '';
     const applyLibFilter = () => {
@@ -2046,7 +2112,7 @@ $('#btnRunAll').onclick = async () => {
     setStatus('スマホ一括検証完了（実機FPS + 500戦シミュ + 図書館再集計）', false);
     return;
   }
-  setStatus('全18ツールを一括実行中…', true);
+  setStatus('全19ツールを一括実行中…', true);
   try {
     await api('./api/run', { method: 'POST', body: JSON.stringify({ toolId: 'all', project: state.registry.activeProjectId }) });
     await refreshAll();
