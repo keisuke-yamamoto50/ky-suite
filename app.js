@@ -52,19 +52,51 @@ function b64ToBytes(b64) {
   return arr;
 }
 
-async function decryptVaultBundle(password, meta) {
-  if (!crypto?.subtle) throw new Error('HTTPS環境（Web Crypto API）が必要です');
-  const enc = new TextEncoder();
-  const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
-  const aesKey = await crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt: b64ToBytes(meta.salt), iterations: meta.iterations || 600000, hash: 'SHA-256' },
-    keyMaterial,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['decrypt'],
-  );
+// 合戦ゲーム(vault.js)と同等: extractable:false の AES-GCM 鍵のみ IndexedDB へ安全保存（パスワード平文は保存しない）
+function openVaultIdb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('ky-suite-vault-db', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('keys');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function readSavedVaultKey() {
+  try {
+    const db = await openVaultIdb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('keys', 'readonly');
+      const req = tx.objectStore('keys').get('aes-key');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch { return null; }
+}
+async function saveVaultKey(key) {
+  try {
+    const db = await openVaultIdb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('keys', 'readwrite');
+      tx.objectStore('keys').put(key, 'aes-key');
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {}
+}
+async function clearSavedVaultKey() {
+  try {
+    const db = await openVaultIdb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('keys', 'readwrite');
+      tx.objectStore('keys').delete('aes-key');
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {}
+}
 
-  // パスワード検証
+async function decryptWithAesKey(aesKey, meta) {
+  const enc = new TextEncoder();
   const checkBytes = b64ToBytes(meta.check);
   const checkPlain = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: checkBytes.slice(0, 12), additionalData: enc.encode('ky-suite/check') },
@@ -72,10 +104,8 @@ async function decryptVaultBundle(password, meta) {
     checkBytes.slice(12),
   );
   if (new TextDecoder().decode(checkPlain) !== 'KY_SUITE_VAULT_OK') {
-    throw new Error('パスワードが違います');
+    throw new Error('鍵が一致しません');
   }
-
-  // 本体復号（metaと同じバージョンの暗号化データを確実に取得）
   const verQ = meta.exportedAt ? `?v=${encodeURIComponent(meta.exportedAt)}` : '';
   const encRes = await fetch(`./static-data.enc${verQ}`, { cache: 'no-store' });
   if (!encRes.ok) throw new Error('暗号化データ (static-data.enc) が見つかりません');
@@ -88,6 +118,22 @@ async function decryptVaultBundle(password, meta) {
   return JSON.parse(new TextDecoder().decode(plainBuf));
 }
 
+async function decryptVaultBundle(password, meta) {
+  if (!crypto?.subtle) throw new Error('HTTPS環境（Web Crypto API）が必要です');
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  const aesKey = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: b64ToBytes(meta.salt), iterations: meta.iterations || 600000, hash: 'SHA-256' },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt'],
+  );
+  const bundle = await decryptWithAesKey(aesKey, meta);
+  await saveVaultKey(aesKey);
+  return bundle;
+}
+
 function applyStaticBundle(bundle, isEncrypted = false) {
   state.staticMode = true;
   state.staticBundle = bundle;
@@ -96,9 +142,11 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
   $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWAモード (AES-256)' : '静的PWAモード (閲覧+視覚検査)';
+  if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
+  if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   renderSidebar();
   renderMain();
-  setStatus(isEncrypted ? '復号済み (AES-256)' : '静的PWAモード', false);
+  setStatus(isEncrypted ? '復号済み (AES-256 / 1タップ鍵保持)' : '静的PWAモード', false);
 }
 
 async function loadStaticFallback() {
@@ -107,6 +155,17 @@ async function loadStaticFallback() {
     const metaRes = await fetch(`./vault-meta.json?t=${Date.now()}`, { cache: 'no-store' });
     if (metaRes.ok) {
       const meta = await metaRes.json();
+      // 保存済みの非抽出鍵(IndexedDB)があればパスワード入力なしで1タップ自動復号！
+      const savedKey = await readSavedVaultKey();
+      if (savedKey) {
+        try {
+          const bundle = await decryptWithAesKey(savedKey, meta);
+          applyStaticBundle(bundle, true);
+          return;
+        } catch {
+          await clearSavedVaultKey();
+        }
+      }
       $('#vaultError').textContent = '';
       $('#vaultModal').showModal();
       setStatus('パスワードロック中', false);
@@ -168,6 +227,8 @@ async function refreshAll() {
     const q = state.registry.activeProjectId ? `?project=${encodeURIComponent(state.registry.activeProjectId)}` : '';
     state.data = await api(`./api/state${q}`);
     $('#modePill').textContent = 'ライブ接続 / ローカル無料';
+    if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = false;
+    if ($('#btnLockVault')) $('#btnLockVault').hidden = true;
     renderSidebar();
     renderMain();
     setStatus('準備完了', false);
@@ -670,6 +731,16 @@ function renderToolView(toolId) {
         <div id="visualDrop" class="dropzone">タップして画像を選択（またはドロップ）<input id="visualFileInput" type="file" accept="image/*" hidden></div>
         <div id="visualResult" style="margin-top:12px"></div>
       </div>
+      <div class="card">
+        <h3 style="margin-top:0">🔍 変更前後 Visual Diff（視覚崩れ検知ヒートマップ）</h3>
+        <p class="muted">変更前・変更後の2枚のスクショを選ぶと、ピクセル変化率・類似度スコアと差分ヒートマップ（赤＝変化箇所）を端末内で即時生成します。</p>
+        <div class="form-grid">
+          <label class="field"><span>変更前 (Before)</span><input type="file" id="diffBeforeInput" accept="image/*"></label>
+          <label class="field"><span>変更後 (After)</span><input type="file" id="diffAfterInput" accept="image/*"></label>
+        </div>
+        <button id="btnRunVisualDiff" class="btn btn-primary btn-sm">🔍 差分ヒートマップを生成</button>
+        <div id="visualDiffResult" style="margin-top:12px"></div>
+      </div>
     `;
   }
 
@@ -915,6 +986,7 @@ function renderToolView(toolId) {
 
   if (toolId === 'game-simulator') {
     const unitWinRates = rep?.details?.unitWinRates || {};
+    const playstyles = rep?.details?.campaignPlaystyles || [];
     html += `
       <div class="card">
         <h3 style="margin-top:0">大量自動プレイ結果・実行</h3>
@@ -923,7 +995,29 @@ function renderToolView(toolId) {
           <label>シード <input type="number" id="simSeed" value="20261214" style="width:110px"></label>
           <button id="btnRunSim" class="btn btn-primary">⚔️ 自動プレイ実行</button>
         </div>
+        ${playstyles.length ? `
+          <h4 style="margin:12px 0 8px">🏯 天下統一モード プレイスタイル別勝率検証（Codexバランス調整用）</h4>
+          <div class="table-scroll" style="margin-bottom:16px">
+          <table>
+            <thead><tr><th>プレイスタイル</th><th>試行</th><th>統一勝率</th><th>平均統一T</th><th>滅亡率</th><th>膠着率</th><th style="width:28%">勝率バー</th></tr></thead>
+            <tbody>
+              ${playstyles.map(p => `
+                <tr>
+                  <td><strong>${esc(p.name)}</strong></td>
+                  <td>${p.runs}</td>
+                  <td class="${p.winRate >= 88 || p.winRate <= 18 ? 'sev-warn' : 'grade-S'}"><strong>${p.winRate}%</strong></td>
+                  <td>${p.avgWinTurns || '-'}</td>
+                  <td>${p.defeatRate}%</td>
+                  <td>${p.stallRate}%</td>
+                  <td><div class="bar-wrap"><div class="bar-fill" style="width:${Math.min(100, p.winRate)}%"></div></div></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          </div>
+        ` : ''}
         ${Object.keys(unitWinRates).length ? `
+          <h4 style="margin:12px 0 8px">⚔️ 兵種別 勝率バランス</h4>
           <div class="table-scroll">
           <table>
             <thead><tr><th>兵種</th><th>出現数</th><th>勝率</th><th style="width:40%">バランスバー</th></tr></thead>
@@ -1240,6 +1334,58 @@ function bindToolEvents(toolId) {
     fileInput.onchange = e => handleFile(e.target.files[0]);
     drop.ondragover = e => e.preventDefault();
     drop.ondrop = e => { e.preventDefault(); handleFile(e.dataTransfer.files[0]); };
+
+    if ($('#btnRunVisualDiff')) {
+      $('#btnRunVisualDiff').onclick = async () => {
+        const f1 = $('#diffBeforeInput')?.files?.[0];
+        const f2 = $('#diffAfterInput')?.files?.[0];
+        if (!f1 || !f2) return alert('変更前(Before)と変更後(After)の両方の画像を選んでください。');
+        const loadImg = file => new Promise((res, rej) => {
+          const im = new Image();
+          im.onload = () => res(im);
+          im.onerror = rej;
+          im.src = URL.createObjectURL(file);
+        });
+        const [img1, img2] = await Promise.all([loadImg(f1), loadImg(f2)]);
+        const w = 320, h = Math.max(1, Math.round((img1.height / img1.width) * w));
+        const c1 = document.createElement('canvas'); c1.width = w; c1.height = h;
+        const c2 = document.createElement('canvas'); c2.width = w; c2.height = h;
+        const cd = document.createElement('canvas'); cd.width = w; cd.height = h;
+        c1.getContext('2d').drawImage(img1, 0, 0, w, h);
+        c2.getContext('2d').drawImage(img2, 0, 0, w, h);
+        const d1 = c1.getContext('2d').getImageData(0, 0, w, h).data;
+        const d2 = c2.getContext('2d').getImageData(0, 0, w, h).data;
+        const outCtx = cd.getContext('2d');
+        const outImg = outCtx.createImageData(w, h);
+        let changed = 0, sumDiff = 0;
+        const n = w * h;
+        for (let i = 0; i < n; i++) {
+          const idx = i * 4;
+          const diff = (Math.abs(d1[idx] - d2[idx]) + Math.abs(d1[idx + 1] - d2[idx + 1]) + Math.abs(d1[idx + 2] - d2[idx + 2])) / 3;
+          sumDiff += diff / 255;
+          if (diff > 22) {
+            changed++;
+            outImg.data[idx] = 239; outImg.data[idx + 1] = 68; outImg.data[idx + 2] = 68; outImg.data[idx + 3] = 255;
+          } else {
+            const g = Math.round((d2[idx] + d2[idx + 1] + d2[idx + 2]) / 6);
+            outImg.data[idx] = g; outImg.data[idx + 1] = g; outImg.data[idx + 2] = g; outImg.data[idx + 3] = 255;
+          }
+        }
+        outCtx.putImageData(outImg, 0, 0);
+        const changePct = ((changed / n) * 100).toFixed(2);
+        const similarity = Math.max(0, (100 - (sumDiff / n) * 100)).toFixed(1);
+        $('#visualDiffResult').innerHTML = `
+          <div class="metrics-grid" style="margin-bottom:10px">
+            <div class="metric-box"><div class="k">類似度スコア</div><div class="v">${similarity}%</div></div>
+            <div class="metric-box"><div class="k">ピクセル変化率</div><div class="v">${changePct}%</div></div>
+          </div>
+        `;
+        cd.style.maxWidth = '100%';
+        cd.style.borderRadius = '8px';
+        cd.style.border = '1px solid var(--border)';
+        $('#visualDiffResult').appendChild(cd);
+      };
+    }
   }
 
   if (toolId === 'context-manager') {
@@ -1554,6 +1700,23 @@ $('#btnSnapshot').onclick = async () => {
   setStatus('スナップショット保存中…', true);
   await api('./api/snapshot/create', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, label }) });
   await refreshAll();
+};
+
+$('#btnLockVault').onclick = async () => {
+  await clearSavedVaultKey();
+  location.reload();
+};
+
+$('#btnDeployPwa').onclick = async () => {
+  const pw = prompt('スマホ固定リンク(GitHub Pages)の暗号化パスワードを入力 (12文字以上):', '');
+  if (!pw) return;
+  setStatus('全18ツール実行＆暗号化PWAをGitHubへ公開中…', true);
+  try {
+    await api('./api/deploy-pwa', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, password: pw }) });
+    setStatus('スマホ固定リンクへ暗号化公開しました！', false);
+  } catch (e) {
+    setStatus(`公開エラー: ${e.message}`, false);
+  }
 };
 
 $('#btnAddProject').onclick = () => $('#projectModal').showModal();
