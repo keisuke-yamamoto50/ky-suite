@@ -9,6 +9,7 @@ const state = {
   deferredInstallPrompt: null,
   selectedIssues: new Map(),
   simOverrides: { econMult: 1.0, upkeepMult: 1.0, enemyMult: 1.0, cavAtk: 20, rangedAtk: 19 },
+  loadedExportedAt: null,
 };
 
 const $ = sel => document.querySelector(sel);
@@ -136,19 +137,79 @@ async function decryptVaultBundle(password, meta) {
   return bundle;
 }
 
+function fmtShortDate(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  } catch {
+    return '';
+  }
+}
+
+async function checkRemoteUpdate(manual = false) {
+  if (!state.staticMode) {
+    if (manual) setStatus('PCライブ接続中（常に最新）', false);
+    return;
+  }
+  try {
+    if (manual) setStatus('最新版を確認中…', true);
+    const res = await fetch(`./vault-meta.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) {
+      if (manual) setStatus('オフラインのため確認できません', false);
+      return;
+    }
+    const meta = await res.json();
+    const remoteAt = meta.exportedAt || '';
+    const banner = $('#updateBanner');
+    if (remoteAt && state.loadedExportedAt && remoteAt !== state.loadedExportedAt) {
+      if ($('#updateBannerText')) {
+        $('#updateBannerText').textContent = `🆕 新しいバージョンが公開されています（更新: ${fmtShortDate(remoteAt)}）`;
+      }
+      if (banner) banner.hidden = false;
+      if (manual) setStatus(`🆕 更新あり (${fmtShortDate(remoteAt)})`, false);
+    } else {
+      if (banner) banner.hidden = true;
+      if (manual) setStatus(`✅ 最新版です (最終更新: ${fmtShortDate(state.loadedExportedAt)})`, false);
+    }
+  } catch {
+    if (manual) setStatus('オフライン（更新確認不可）', false);
+  }
+}
+
+async function applyPwaUpdateNow() {
+  setStatus('最新版へ更新中…', true);
+  try {
+    // キャッシュだけ削除（IndexedDBの復号鍵は維持するためパスワード再入力不要！）
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k => caches.delete(k)));
+    }
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r => r.update().catch(() => {})));
+    }
+  } catch {}
+  location.replace(`./?u=${Date.now()}`);
+}
+
 function applyStaticBundle(bundle, isEncrypted = false) {
   state.staticMode = true;
   state.staticBundle = bundle;
+  state.loadedExportedAt = bundle.exportedAt || null;
   state.registry = bundle.registry || { activeProjectId: null, projects: [] };
   const activeId = state.registry.activeProjectId || state.registry.projects[0]?.id;
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
-  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWA v5.2 (AES-256)' : '静的PWA v5.2 (閲覧+視覚検査)';
+  const stamp = fmtShortDate(state.loadedExportedAt);
+  $('#modePill').textContent = isEncrypted ? `🔐 v5.3 (${stamp || 'AES-256'})` : `静的 v5.3 (${stamp})`;
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
+  if ($('#updateBanner')) $('#updateBanner').hidden = true;
   renderSidebar();
   renderMain();
-  setStatus(isEncrypted ? '復号済み (AES-256 / 1タップ鍵保持)' : '静的PWAモード', false);
+  setStatus(`✅ 最新 (更新: ${stamp || '-'})`, false);
+  setTimeout(() => checkRemoteUpdate(false), 4000);
 }
 
 async function loadStaticFallback() {
@@ -2423,6 +2484,11 @@ function renderMain() {
 }
 
 // === Mobile & Global Controls ===
+if ($('#btnCheckUpdate')) $('#btnCheckUpdate').onclick = () => checkRemoteUpdate(true);
+if ($('#btnApplyUpdate')) $('#btnApplyUpdate').onclick = applyPwaUpdateNow;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.staticMode) checkRemoteUpdate(false);
+});
 $('#btnOpenMenu').onclick = () => $('#sidebar').classList.add('open');
 $('#btnCloseMenu').onclick = closeMobileMenu;
 $('#tabMenuBtn').onclick = () => $('#sidebar').classList.toggle('open');
