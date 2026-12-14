@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'self';">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0d1117">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="KY Hub">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="icon" type="image/png" href="./icon-192.png">
+  <title>KY Control Hub — 汎用ゲーム開発QA &amp; AI支援統合ツール</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="layout">
+    <aside id="sidebar" class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">KY</div>
+        <div>
+          <h1>KY Control Hub</h1>
+          <p class="muted">Local &amp; Free PWA Suite</p>
+        </div>
+        <button id="btnCloseMenu" class="btn btn-sm btn-ghost mobile-only" style="margin-left:auto">✕</button>
+      </div>
+
+      <section class="project-box">
+        <label for="projectSelect" class="label">対象プロジェクト</label>
+        <select id="projectSelect"></select>
+        <div class="project-actions">
+          <button id="btnAddProject" class="btn btn-sm btn-ghost">+ 他プロジェクト登録</button>
+        </div>
+      </section>
+
+      <div class="run-actions">
+        <button id="btnRunAll" class="btn btn-primary">▶ 全16ツール一括検証</button>
+        <button id="btnSnapshot" class="btn btn-secondary">📸 スナップショット保存</button>
+        <button id="btnInstallPwa" class="btn btn-secondary" hidden>📲 アプリをインストール</button>
+      </div>
+
+      <nav id="toolNav" class="nav"></nav>
+
+      <footer class="sidebar-footer">
+        <span id="modePill" class="pill">100% ローカル / 無料</span>
+      </footer>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="row" style="gap:10px">
+          <button id="btnOpenMenu" class="btn btn-sm btn-secondary mobile-only" aria-label="メニュー">☰</button>
+          <div>
+            <h2 id="viewTitle">総合ダッシュボード</h2>
+            <p id="viewSubtitle" class="muted">プロジェクト全体の品質・視覚・アニメ・コスト・回帰を一括管理</p>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span id="statusBadge" class="status-badge">待機中</span>
+        </div>
+      </header>
+
+      <section id="contentArea" class="content"></section>
+    </main>
+  </div>
+
+  <!-- スマホ用ボトムナビ -->
+  <nav class="mobile-tabbar mobile-only" aria-label="クイックナビ">
+    <button class="tab-btn" data-quick-view="overview">📊 総合</button>
+    <button class="tab-btn" data-quick-view="ai-behavior-inspector">🧠 AI/Map</button>
+    <button class="tab-btn" data-quick-view="mobile-profiler">📱 実機</button>
+    <button class="tab-btn" data-quick-view="playtest-feedback">📝 FB</button>
+    <button class="tab-btn" id="tabMenuBtn">☰ 全16</button>
+  </nav>
+
+  <!-- プロジェクト登録モーダル -->
+  <dialog id="projectModal" class="modal">
+    <form id="projectForm" method="dialog">
+      <h3>汎用プロジェクト登録</h3>
+      <p class="muted">Unity / PWA / Webゲームのローカルフォルダを登録すると、設定ファイルを自動生成してすぐ使えます。</p>
+      <label class="field">
+        <span>プロジェクトフォルダの絶対パス</span>
+        <input type="text" id="newProjRoot" placeholder="例: E:\Unity\AshenBellArena" required>
+      </label>
+      <label class="field">
+        <span>表示名（任意）</span>
+        <input type="text" id="newProjName" placeholder="空欄ならフォルダ名を使用">
+      </label>
+      <div class="modal-actions">
+        <button type="button" id="btnCancelModal" class="btn btn-ghost">キャンセル</button>
+        <button type="submit" class="btn btn-primary">登録して切替</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- PIN認証モーダル -->
+  <dialog id="pinModal" class="modal">
+    <form id="pinForm" method="dialog">
+      <h3>アクセスPIN認証</h3>
+      <p class="muted">モバイル公開モードで設定されたPINを入力してください。</p>
+      <label class="field">
+        <span>PIN</span>
+        <input type="password" id="pinInput" inputmode="numeric" autocomplete="current-password" required>
+      </label>
+      <p id="pinError" class="sev-error" style="font-size:12px;margin:0"></p>
+      <div class="modal-actions">
+        <button type="submit" class="btn btn-primary">ロック解除</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 暗号化PWAボールト復号モーダル (GitHub Pages向け AES-256-GCM) -->
+  <dialog id="vaultModal" class="modal">
+    <form id="vaultForm" method="dialog">
+      <h3>🔐 暗号化レポートのロック解除</h3>
+      <p class="muted">公開リポジトリ保護のため、QAデータは AES-256-GCM (PBKDF2 60万回) で暗号化されています。パスワードを入力して端末内で復号してください。</p>
+      <label class="field">
+        <span>復号パスワード</span>
+        <input type="password" id="vaultPassword" autocomplete="current-password" required>
+      </label>
+      <p id="vaultError" class="sev-error" style="font-size:12px;margin:0"></p>
+      <div class="modal-actions">
+        <button type="submit" id="vaultSubmitBtn" class="btn btn-primary">復号して開く</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="./app.js"></script>
+</body>
+</html>

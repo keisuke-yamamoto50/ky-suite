@@ -1,0 +1,1093 @@
+const state = {
+  registry: { activeProjectId: null, projects: [] },
+  data: null,
+  activeView: 'overview',
+  busy: false,
+  staticMode: false,
+  staticBundle: null,
+  pin: sessionStorage.getItem('ky_hub_pin') || '',
+  deferredInstallPrompt: null,
+};
+
+const $ = sel => document.querySelector(sel);
+
+function esc(str) {
+  return String(str ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function setStatus(text, isBusy = false) {
+  state.busy = isBusy;
+  $('#statusBadge').textContent = text;
+  $('#btnRunAll').disabled = isBusy || state.staticMode;
+  $('#btnSnapshot').disabled = isBusy || state.staticMode;
+  $('#btnAddProject').disabled = state.staticMode;
+}
+
+function closeMobileMenu() {
+  $('#sidebar')?.classList.remove('open');
+}
+
+async function api(path, options = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  if (state.pin) headers['X-KY-Pin'] = state.pin;
+  const res = await fetch(path, { ...options, headers });
+  const json = await res.json();
+  if (res.status === 401 && json.pinRequired) {
+    $('#pinError').textContent = '';
+    $('#pinModal').showModal();
+    throw new Error('PIN認証が必要です');
+  }
+  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  return json;
+}
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+
+async function decryptVaultBundle(password, meta) {
+  if (!crypto?.subtle) throw new Error('HTTPS環境（Web Crypto API）が必要です');
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  const aesKey = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: b64ToBytes(meta.salt), iterations: meta.iterations || 600000, hash: 'SHA-256' },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt'],
+  );
+
+  // パスワード検証
+  const checkBytes = b64ToBytes(meta.check);
+  const checkPlain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: checkBytes.slice(0, 12), additionalData: enc.encode('ky-suite/check') },
+    aesKey,
+    checkBytes.slice(12),
+  );
+  if (new TextDecoder().decode(checkPlain) !== 'KY_SUITE_VAULT_OK') {
+    throw new Error('パスワードが違います');
+  }
+
+  // 本体復号
+  const encRes = await fetch('./static-data.enc', { cache: 'no-store' });
+  if (!encRes.ok) throw new Error('暗号化データ (static-data.enc) が見つかりません');
+  const sealed = new Uint8Array(await encRes.arrayBuffer());
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: sealed.slice(0, 12), additionalData: enc.encode('ky-suite/static-data') },
+    aesKey,
+    sealed.slice(12),
+  );
+  return JSON.parse(new TextDecoder().decode(plainBuf));
+}
+
+function applyStaticBundle(bundle, isEncrypted = false) {
+  state.staticMode = true;
+  state.staticBundle = bundle;
+  state.registry = bundle.registry || { activeProjectId: null, projects: [] };
+  const activeId = state.registry.activeProjectId || state.registry.projects[0]?.id;
+  state.registry.activeProjectId = activeId;
+  state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
+  $('#modePill').textContent = isEncrypted ? '🔐 暗号化PWAモード (AES-256)' : '静的PWAモード (閲覧+視覚検査)';
+  renderSidebar();
+  renderMain();
+  setStatus(isEncrypted ? '復号済み (AES-256)' : '静的PWAモード', false);
+}
+
+async function loadStaticFallback() {
+  // 1. まず暗号化ボールト (vault-meta.json + static-data.enc) を優先確認
+  try {
+    const metaRes = await fetch('./vault-meta.json', { cache: 'no-store' });
+    if (metaRes.ok) {
+      const meta = await metaRes.json();
+      $('#vaultError').textContent = '';
+      $('#vaultModal').showModal();
+      setStatus('パスワードロック中', false);
+      $('#vaultForm').onsubmit = async e => {
+        e.preventDefault();
+        const btn = $('#vaultSubmitBtn');
+        btn.disabled = true;
+        $('#vaultError').textContent = '復号中...';
+        try {
+          const pw = $('#vaultPassword').value.trim();
+          const bundle = await decryptVaultBundle(pw, meta);
+          $('#vaultPassword').value = '';
+          $('#vaultModal').close();
+          applyStaticBundle(bundle, true);
+        } catch {
+          $('#vaultError').textContent = 'パスワードが正しくありません。';
+        } finally {
+          btn.disabled = false;
+        }
+      };
+      return;
+    }
+  } catch {
+    // fallback to plain static-data.json
+  }
+
+  // 2. ローカル確認用の非暗号化フォールバック
+  const res = await fetch('./static-data.json', { cache: 'no-store' });
+  if (!res.ok) throw new Error('サーバーに接続できず、静的PWAデータも見つかりません');
+  const bundle = await res.json();
+  applyStaticBundle(bundle, false);
+}
+
+async function refreshAll() {
+  setStatus('読み込み中…', true);
+  if (state.staticMode && state.staticBundle) {
+    state.data = state.staticBundle.states?.[state.registry.activeProjectId] || null;
+    renderSidebar();
+    renderMain();
+    setStatus('静的PWAモード', false);
+    return;
+  }
+
+  try {
+    state.registry = await api('./api/projects');
+    const q = state.registry.activeProjectId ? `?project=${encodeURIComponent(state.registry.activeProjectId)}` : '';
+    state.data = await api(`./api/state${q}`);
+    $('#modePill').textContent = 'ライブ接続 / ローカル無料';
+    renderSidebar();
+    renderMain();
+    setStatus('準備完了', false);
+  } catch (err) {
+    if (err.message === 'PIN認証が必要です') {
+      setStatus('PIN認証待ち', false);
+      return;
+    }
+    try {
+      await loadStaticFallback();
+    } catch {
+      setStatus(`オフライン: ${err.message}`, false);
+    }
+  }
+}
+
+function getReport(toolId) {
+  return state.data?.suite?.reports?.find(r => r.toolId === toolId) || null;
+}
+
+function renderSidebar() {
+  const select = $('#projectSelect');
+  select.innerHTML = state.registry.projects
+    .map(p => `<option value="${esc(p.id)}" ${p.id === state.registry.activeProjectId ? 'selected' : ''}>${esc(p.name)} (${esc(p.type)})</option>`)
+    .join('');
+
+  const nav = $('#toolNav');
+  const tools = state.data?.tools || [];
+  const overall = state.data?.suite?.overallScore;
+
+  let html = `
+    <button class="nav-item ${state.activeView === 'overview' ? 'active' : ''}" data-view="overview">
+      <span>📊 総合ダッシュボード</span>
+      <span class="nav-badge">${overall !== undefined ? overall : '-'}</span>
+    </button>
+  `;
+
+  for (const t of tools) {
+    const rep = getReport(t.id);
+    const badge = rep ? `${rep.score} (${rep.grade})` : '未実行';
+    html += `
+      <button class="nav-item ${state.activeView === t.id ? 'active' : ''}" data-view="${esc(t.id)}">
+        <span>${esc(t.name.replace('KY ', ''))}</span>
+        <span class="nav-badge ${rep ? `grade-${rep.grade}` : ''}">${esc(badge)}</span>
+      </button>
+    `;
+  }
+  nav.innerHTML = html;
+
+  nav.querySelectorAll('.nav-item').forEach(btn => {
+    btn.onclick = () => {
+      state.activeView = btn.dataset.view;
+      closeMobileMenu();
+      renderSidebar();
+      renderMain();
+    };
+  });
+
+  document.querySelectorAll('[data-quick-view]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.quickView === state.activeView);
+  });
+}
+
+function renderIssues(issues = []) {
+  if (!issues.length) return `<p class="muted">問題は検出されていません。</p>`;
+  return `<div class="issue-list">${issues.slice(0, 50).map(i => `
+    <div class="issue-item ${esc(i.severity)}">
+      <div class="issue-meta">
+        <strong class="sev-${esc(i.severity)}">[${esc(i.severity).toUpperCase()}]</strong>
+        ${i.category ? `<span>${esc(i.category)}</span>` : ''}
+        ${i.file ? ` · <code>${esc(i.file)}${i.line ? `:${i.line}` : ''}</code>` : ''}
+      </div>
+      <div class="issue-msg">${esc(i.message)}</div>
+      ${i.suggestion ? `<div class="issue-sug">💡 ${esc(i.suggestion)}</div>` : ''}
+    </div>
+  `).join('')}</div>`;
+}
+
+function renderOverview() {
+  const { project, suite, tools, aiSummaryMd } = state.data;
+  $('#viewTitle').textContent = `総合ダッシュボード — ${project.name}`;
+  $('#viewSubtitle').textContent = state.staticMode
+    ? `静的PWAモード (書き出し: ${new Date(state.staticBundle.exportedAt).toLocaleString('ja-JP')})`
+    : `種別: ${project.type} | パス: ${project.root}`;
+
+  const score = suite?.overallScore ?? '-';
+  const grade = suite?.overallGrade ?? '-';
+
+  let html = `
+    <div class="card hero">
+      <div class="row">
+        <div class="score-circle grade-${esc(grade)}">
+          <span class="num">${esc(score)}</span>
+          <span class="grade">Grade ${esc(grade)}</span>
+        </div>
+        <div>
+          <h3 style="margin:0 0 6px">プロジェクト統合品質スコア</h3>
+          <p class="muted" style="margin:0">${suite ? `最終実行: ${new Date(suite.timestamp).toLocaleString('ja-JP')}` : '「全8ツール一括検証」を押して計測してください。'}</p>
+        </div>
+      </div>
+      <div class="row">
+        <button id="btnCopyAiMd" class="btn btn-secondary">📋 AI向けQAサマリーをコピー</button>
+      </div>
+    </div>
+
+    <div class="grid-cards">
+      ${tools.map(t => {
+        const rep = getReport(t.id);
+        const stars = '★'.repeat(t.stars) + '☆'.repeat(5 - t.stars);
+        return `
+          <div class="card card-clickable" data-open-tool="${esc(t.id)}">
+            <div class="row space-between">
+              <strong>${esc(t.name)}</strong>
+              <span class="nav-badge ${rep ? `grade-${rep.grade}` : ''}">${rep ? `${rep.score} (${rep.grade})` : '未実行'}</span>
+            </div>
+            <div class="muted" style="font-size:11px;margin:4px 0 8px">${stars} · ${esc(t.subtitle)}</div>
+            <div style="font-size:12px;min-height:36px">${rep ? esc(rep.summary) : 'タップして詳細表示'}</div>
+            ${rep ? `<div class="muted" style="font-size:11px;margin-top:8px">Error: ${rep.issueCounts.error} / Warn: ${rep.issueCounts.warn} / Info: ${rep.issueCounts.info}</div>` : ''}
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+
+  if (aiSummaryMd) {
+    html += `
+      <div class="card">
+        <h3 style="margin:0 0 8px">AI向け統合レポート (AI_QA_SUMMARY.md)</h3>
+        <pre class="md-box">${esc(aiSummaryMd)}</pre>
+      </div>
+    `;
+  }
+
+  $('#contentArea').innerHTML = html;
+
+  document.querySelectorAll('[data-open-tool]').forEach(el => {
+    el.onclick = () => {
+      state.activeView = el.dataset.openTool;
+      renderSidebar();
+      renderMain();
+    };
+  });
+
+  const copyBtn = $('#btnCopyAiMd');
+  if (copyBtn) {
+    copyBtn.onclick = async () => {
+      if (!aiSummaryMd) return alert('レポートがまだありません。');
+      await navigator.clipboard.writeText(aiSummaryMd);
+      setStatus('AI向けQAサマリーをコピーしました', false);
+    };
+  }
+}
+
+function renderToolView(toolId) {
+  const toolMeta = state.data.tools.find(t => t.id === toolId);
+  const rep = getReport(toolId);
+  $('#viewTitle').textContent = toolMeta ? toolMeta.name : toolId;
+  $('#viewSubtitle').textContent = toolMeta ? toolMeta.subtitle : '';
+
+  let html = `
+    <div class="card hero">
+      <div class="row">
+        <div class="score-circle ${rep ? `grade-${rep.grade}` : ''}">
+          <span class="num">${rep ? rep.score : '-'}</span>
+          <span class="grade">${rep ? `Grade ${rep.grade}` : '未実行'}</span>
+        </div>
+        <div>
+          <h3 style="margin:0 0 6px">${esc(rep ? rep.summary : 'このツールはまだ実行されていません')}</h3>
+          <p class="muted" style="margin:0">${rep ? `更新: ${new Date(rep.timestamp).toLocaleString('ja-JP')}` : ''}</p>
+        </div>
+      </div>
+      <div class="row">
+        <button id="btnRunSingle" class="btn btn-primary" ${state.staticMode ? 'disabled' : ''}>
+          ${state.staticMode ? 'PC接続時に実行可能' : '▶ このツールを実行'}
+        </button>
+      </div>
+    </div>
+  `;
+
+  if (toolId === 'visual-validator') {
+    html += `
+      <div class="card">
+        <h3 style="margin-top:0">スマホ対応 Visual Inspector（オフライン画像数値化）</h3>
+        <p class="muted">スマホの写真フォルダやPCからスクリーンショットを選ぶだけで、端末内で完全無料・オフラインに視覚スコアを算出します。</p>
+        <div id="visualDrop" class="dropzone">タップして画像を選択（またはドロップ）<input id="visualFileInput" type="file" accept="image/*" hidden></div>
+        <div id="visualResult" style="margin-top:12px"></div>
+      </div>
+    `;
+  }
+
+  if (toolId === 'mobile-profiler') {
+    const sessions = state.data.mobileProfiles?.sessions || [];
+    html += `
+      <div class="card">
+        <h3 style="margin-top:0">スマホ実機ベンチマーク計測＆送信</h3>
+        <p class="muted">今開いている端末(スマホ/PC)のFPS・フレーム安定性・WebGL GPU・メモリを約2秒間計測して記録します。</p>
+        <div class="row">
+          <input type="text" id="mpNote" placeholder="メモ (例: iPhone15 Safari 合戦テスト)" style="flex:1;min-width:180px">
+          <button id="btnRunMobileBench" class="btn btn-primary" ${state.staticMode ? 'disabled' : ''}>📱 実機ベンチマーク計測＆送信</button>
+        </div>
+        <div id="mpLiveResult" style="margin-top:10px"></div>
+      </div>
+      ${sessions.length ? `
+      <div class="card">
+        <h3 style="margin-top:0">実機計測履歴 (${sessions.length}件)</h3>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>日時</th><th>端末/GPU</th><th>平均FPS</th><th>最低FPS</th><th>P95(ms)</th><th>DPR</th><th>メモ</th></tr></thead>
+          <tbody>
+            ${sessions.map(s => `
+              <tr>
+                <td>${new Date(s.timestamp).toLocaleString('ja-JP')}</td>
+                <td><strong>${esc(s.device)}</strong><div class="muted" style="font-size:11px">${esc(s.gpuRenderer)}</div></td>
+                <td><strong>${s.avgFps}</strong></td>
+                <td>${s.minFps}</td>
+                <td>${s.p95FrameMs}</td>
+                <td>${s.dpr}</td>
+                <td>${esc(s.note)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>` : ''}
+    `;
+  }
+
+  if (toolId === 'crash-log-analyzer' && rep?.details?.aiFixPrompt) {
+    html += `
+      <div class="card">
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">AI修正プロンプト（そのままAIへ貼り付け可能）</h3>
+          <button id="btnCopyFixPrompt" class="btn btn-secondary btn-sm">📋 プロンプトをコピー</button>
+        </div>
+        <pre class="md-box">${esc(rep.details.aiFixPrompt)}</pre>
+      </div>
+    `;
+  }
+
+  if (toolId === 'playtest-feedback') {
+    const fbItems = state.data.playtestFeedback?.items || [];
+    html += `
+      <div class="card">
+        <h3 style="margin-top:0">スマホ実機プレイテスト フィードバック即送信</h3>
+        <p class="muted">遊んで気づいた点（AIの単調さ・マップ・モデル・UI）をメモ＋スクショで送ると、自動でAI共有(HANDOFF.md)にも登録されます。</p>
+        ${state.staticMode ? '<p class="muted">※ PCライブ接続時に送信できます。</p>' : `
+        <form id="fbForm">
+          <div class="form-grid">
+            <select id="fbCategory">
+              <option value="ai">AI挙動・戦術 (ai)</option>
+              <option value="map">マップ・地形 (map)</option>
+              <option value="model">3Dモデル・見た目 (model)</option>
+              <option value="ui">UI・視認性 (ui)</option>
+              <option value="perf">重さ・FPS (perf)</option>
+              <option value="bug">バグ・不具合 (bug)</option>
+            </select>
+            <select id="fbSeverity">
+              <option value="warn">改善希望 (Warn)</option>
+              <option value="error">重大・バグ (Error)</option>
+              <option value="info">アイデア・メモ (Info)</option>
+            </select>
+          </div>
+          <div class="field"><input type="text" id="fbTitle" placeholder="タイトル (例: 騎馬AIが正面突撃ばかりで単調)" required></div>
+          <div class="field"><textarea id="fbNote" rows="3" placeholder="詳細メモ（どう変えたいか・どの場面か）"></textarea></div>
+          <div class="field">
+            <span>スクリーンショット添付（任意・スマホの写真ライブラリ対応）</span>
+            <input type="file" id="fbImage" accept="image/*">
+          </div>
+          <button type="submit" class="btn btn-primary">📤 フィードバックを送信＆AI共有へ登録</button>
+        </form>`}
+      </div>
+      ${fbItems.length ? `
+      <div class="card">
+        <h3 style="margin-top:0">フィードバック一覧 (${fbItems.length}件)</h3>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>カテゴリ</th><th>内容</th><th>状態</th>${state.staticMode ? '' : '<th>操作</th>'}</tr></thead>
+          <tbody>
+            ${fbItems.map(i => `
+              <tr>
+                <td><code>${esc(i.category)}</code></td>
+                <td><strong>${esc(i.title)}</strong><div class="muted" style="font-size:12px">${esc(i.note)}</div>${i.imagePath ? `<div class="muted" style="font-size:11px">📷 ${esc(i.imagePath)}</div>` : ''}</td>
+                <td>${esc(i.status)}</td>
+                ${state.staticMode ? '' : `<td><button class="btn btn-sm btn-ghost" data-toggle-fb="${esc(i.id)}" data-next="${i.status === 'open' ? 'resolved' : 'open'}">${i.status === 'open' ? '解決' : '再オープン'}</button></td>`}
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>` : ''}
+    `;
+  }
+
+  if ((toolId === 'ai-behavior-inspector' || toolId === 'map-level-analyzer') && rep?.details?.axisScores?.length) {
+    html += `
+      <div class="card">
+        <h3 style="margin-top:0">${toolId === 'ai-behavior-inspector' ? 'AI戦術多様性 8軸スコア（単調さ診断）' : 'マップ・戦場多様性 7軸スコア（単調さ診断）'}</h3>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>評価軸</th><th>検出数</th><th>スコア</th><th style="width:42%">充実度バー</th></tr></thead>
+          <tbody>
+            ${rep.details.axisScores.map(a => `
+              <tr>
+                <td><strong>${esc(a.label)}</strong></td>
+                <td>${a.hits} (${a.uniqueTerms}語)</td>
+                <td class="${a.score < 48 ? 'sev-warn' : 'grade-S'}"><strong>${a.score}/100</strong></td>
+                <td><div class="bar-wrap"><div class="bar-fill" style="width:${a.score}%"></div></div></td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>
+    `;
+  }
+
+  if (toolId === 'model-auditor' && rep?.details?.primitiveHotFiles?.length) {
+    html += `
+      <div class="card">
+        <h3 style="margin-top:0">プリミティブ図形(Cube/Capsule等) 多用スクリプト上位</h3>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>スクリプト</th><th>プリミティブ生成箇所</th></tr></thead>
+          <tbody>
+            ${rep.details.primitiveHotFiles.map(f => `
+              <tr><td><code>${esc(f.file)}</code></td><td><strong>${f.count} 箇所</strong></td></tr>
+            `).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>
+    `;
+  }
+
+  if (toolId === 'context-manager') {
+    const entries = state.data.contextStore?.entries || [];
+    html += `
+      <div class="card">
+        <h3 style="margin-top:0">複数AI間 開発コンテキスト</h3>
+        ${state.staticMode ? '<p class="muted">※ 静的PWAモードでは閲覧・コピーが可能です（新規追記はPCライブ接続時に反映）。</p>' : `
+        <form id="ctxForm">
+          <div class="form-grid">
+            <select id="ctxType">
+              <option value="handoff">申し送り (handoff)</option>
+              <option value="decision">設計判断 (decision)</option>
+              <option value="task">タスク (task)</option>
+              <option value="bug">既知バグ (bug)</option>
+              <option value="architecture">構成メモ (architecture)</option>
+            </select>
+            <input type="text" id="ctxAgent" placeholder="AI/担当者名" value="Antigravity">
+            <input type="text" id="ctxTags" placeholder="タグ (カンマ区切り)">
+          </div>
+          <div class="field"><input type="text" id="ctxTitle" placeholder="タイトル" required></div>
+          <div class="field"><textarea id="ctxBody" rows="3" placeholder="他のAIへ引き継ぎたい内容"></textarea></div>
+          <div class="row">
+            <button type="submit" class="btn btn-primary">＋ 共有コンテキストに追加</button>
+            <button type="button" id="btnCopyHandoff" class="btn btn-secondary">📋 HANDOFF.md をコピー</button>
+          </div>
+        </form>`}
+        ${state.staticMode ? '<button type="button" id="btnCopyHandoff" class="btn btn-secondary">📋 HANDOFF.md をコピー</button>' : ''}
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">登録済みコンテキスト (${entries.length}件)</h3>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>種別</th><th>タイトル</th><th>担当</th><th>状態</th>${state.staticMode ? '' : '<th>操作</th>'}</tr></thead>
+          <tbody>
+            ${entries.map(e => `
+              <tr>
+                <td><code>${esc(e.type)}</code></td>
+                <td><strong>${esc(e.title)}</strong><div class="muted" style="font-size:12px">${esc(e.body)}</div></td>
+                <td>${esc(e.agent)}</td>
+                <td>${esc(e.status)}</td>
+                ${state.staticMode ? '' : `<td><button class="btn btn-sm btn-ghost" data-toggle-ctx="${esc(e.id)}" data-next="${e.status === 'active' ? 'done' : 'active'}">${e.status === 'active' ? '完了' : '再開'}</button></td>`}
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>
+    `;
+  }
+
+  if (toolId === 'cost-tracker') {
+    const presets = state.data.pricingPresets || {};
+    const m = rep?.metrics;
+    const pct = Math.min(100, m?.budgetUsedPercent || 0);
+    html += `
+      <div class="card">
+        <h3 style="margin-top:0">今月のAI開発コスト予算</h3>
+        <div class="row space-between" style="margin-bottom:6px">
+          <strong>$${(m?.monthCostUsd ?? 0).toFixed(4)} / $${m?.monthlyBudgetUsd ?? 30}</strong>
+          <span class="muted">${pct}% 使用</span>
+        </div>
+        <div class="bar-wrap"><div class="bar-fill" style="width:${pct}%"></div></div>
+      </div>
+      ${state.staticMode ? '' : `
+      <div class="card">
+        <h3 style="margin-top:0">AI使用量・コストを記録</h3>
+        <form id="costForm">
+          <div class="form-grid">
+            <select id="costModel">
+              ${Object.entries(presets).map(([k, v]) => `<option value="${esc(k)}">${esc(v.label)}</option>`).join('')}
+            </select>
+            <input type="number" id="costIn" placeholder="入力トークン" value="20000" min="0">
+            <input type="number" id="costOut" placeholder="出力トークン" value="5000" min="0">
+            <input type="number" id="costMin" placeholder="作業時間(分)" value="15" min="0">
+          </div>
+          <div class="field"><input type="text" id="costTask" placeholder="作業内容" required></div>
+          <button type="submit" class="btn btn-primary">＋ コストを記録</button>
+        </form>
+      </div>`}
+    `;
+  }
+
+  if (toolId === 'asset-pipeline') {
+    const candidates = rep?.details?.importCandidates || [];
+    html += `
+      <div class="card">
+        <div class="row space-between">
+          <div>
+            <h3 style="margin:0 0 4px">Unity 安全取り込みステージング</h3>
+            <p class="muted" style="margin:0">検証済みの新規素材を <code>Assets/KY_Imported/</code> へ安全にコピーします。</p>
+          </div>
+          <button id="btnImportAssets" class="btn btn-primary" ${candidates.length && !state.staticMode ? '' : 'disabled'}>📥 Unityへ取り込み (${candidates.length}件)</button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (toolId === 'game-simulator') {
+    const unitWinRates = rep?.details?.unitWinRates || {};
+    html += `
+      <div class="card">
+        <h3 style="margin-top:0">大量自動プレイ結果・実行</h3>
+        ${state.staticMode ? '' : `
+        <div class="row" style="margin-bottom:12px">
+          <label>試行回数 <input type="number" id="simIter" value="500" min="10" max="5000" style="width:90px"></label>
+          <label>シード <input type="number" id="simSeed" value="20261214" style="width:110px"></label>
+          <button id="btnRunSim" class="btn btn-primary">⚔️ 自動プレイ実行</button>
+        </div>`}
+        ${Object.keys(unitWinRates).length ? `
+          <div class="table-scroll">
+          <table>
+            <thead><tr><th>兵種</th><th>出現数</th><th>勝率</th><th style="width:40%">バランスバー</th></tr></thead>
+            <tbody>
+              ${Object.entries(unitWinRates).map(([id, st]) => `
+                <tr>
+                  <td><strong>${esc(id)}</strong></td>
+                  <td>${st.appearances}</td>
+                  <td>${st.winRate}%</td>
+                  <td><div class="bar-wrap"><div class="bar-fill" style="width:${Math.min(100, st.winRate)}%"></div></div></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  if (toolId === 'regression-tester') {
+    const snaps = state.data.snapshots || [];
+    const diffs = rep?.details?.toolDiffs || [];
+    const bDiff = rep?.details?.buildDiff;
+    html += `
+      <div class="card">
+        <div class="row space-between">
+          <h3 style="margin:0">スナップショット比較</h3>
+          <div class="row">
+            <select id="baseSnapSelect">
+              ${snaps.length ? snaps.map(s => `<option value="${esc(s.id)}">${esc(s.label)} (${s.overallScore ?? '-'}点)</option>`).join('') : '<option value="">スナップショットなし</option>'}
+            </select>
+            <button id="btnCompareSnap" class="btn btn-primary" ${snaps.length && !state.staticMode ? '' : 'disabled'}>🔍 比較</button>
+          </div>
+        </div>
+        ${bDiff ? `<p class="muted" style="margin-top:10px">直近ビルド差分 (${esc(bDiff.previousName)} → ${esc(bDiff.currentName)}): WASM ${esc(bDiff.deltaWasmFormatted)} / Data ${esc(bDiff.deltaDataFormatted)}</p>` : ''}
+        ${diffs.length ? `
+          <div class="table-scroll" style="margin-top:10px">
+          <table>
+            <thead><tr><th>ツール</th><th>前</th><th>後</th><th>差分</th><th>新規</th><th>解消</th></tr></thead>
+            <tbody>
+              ${diffs.map(d => `
+                <tr>
+                  <td>${esc(d.toolName)}</td>
+                  <td>${d.prevScore}</td>
+                  <td>${d.currScore}</td>
+                  <td class="${d.scoreDelta < 0 ? 'sev-error' : d.scoreDelta > 0 ? 'grade-S' : ''}">${d.scoreDelta >= 0 ? '+' : ''}${d.scoreDelta}</td>
+                  <td>+${d.addedCount}</td>
+                  <td>-${d.fixedCount}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  if (rep) {
+    const flatMetrics = Object.entries(rep.metrics || {}).filter(([, v]) => typeof v !== 'object' || v === null);
+    if (flatMetrics.length) {
+      html += `
+        <div class="card">
+          <h3 style="margin-top:0">計測メトリクス</h3>
+          <div class="metrics-grid">
+            ${flatMetrics.map(([k, v]) => `
+              <div class="metric-box"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    if (toolId === 'visual-validator' && rep.details?.images?.length) {
+      html += `
+        <div class="card">
+          <h3 style="margin-top:0">解析済み画像 (${rep.details.images.length}件)</h3>
+          <div class="table-scroll">
+          <table>
+            <thead><tr><th>ファイル</th><th>種別</th><th>解像度</th><th>サイズ</th><th>スコア</th><th>輝度/SD</th></tr></thead>
+            <tbody>
+              ${rep.details.images.map(img => `
+                <tr>
+                  <td><code>${esc(img.file)}</code></td>
+                  <td>${esc(img.source)}</td>
+                  <td>${img.width}x${img.height}</td>
+                  <td>${esc(img.fileSizeFormatted)}</td>
+                  <td><strong>${img.visualScore ?? '-'}</strong></td>
+                  <td>${img.metrics ? `${img.metrics.avgLuminance}/${img.metrics.contrastStd}` : '-'}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          </div>
+        </div>
+      `;
+    }
+
+    html += `
+      <div class="card">
+        <h3 style="margin-top:0">検出された課題 (E:${rep.issueCounts.error} / W:${rep.issueCounts.warn} / I:${rep.issueCounts.info})</h3>
+        ${renderIssues(rep.issues)}
+      </div>
+    `;
+  }
+
+  $('#contentArea').innerHTML = html;
+  bindToolEvents(toolId);
+}
+
+function bindToolEvents(toolId) {
+  const runBtn = $('#btnRunSingle');
+  if (runBtn && !state.staticMode) {
+    runBtn.onclick = async () => {
+      setStatus(`${toolId} を実行中…`, true);
+      try {
+        await api('./api/run', { method: 'POST', body: JSON.stringify({ toolId, project: state.registry.activeProjectId }) });
+        await refreshAll();
+      } catch (e) {
+        setStatus(`エラー: ${e.message}`, false);
+      }
+    };
+  }
+
+  if (toolId === 'visual-validator') {
+    const drop = $('#visualDrop');
+    const fileInput = $('#visualFileInput');
+    const handleFile = file => {
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        const w = Math.min(320, img.width);
+        const h = Math.max(1, Math.round((img.height / img.width) * w));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        const { data } = ctx.getImageData(0, 0, w, h);
+        let sumL = 0, sumLSq = 0, sumS = 0, sumEdge = 0;
+        const n = w * h;
+        for (let i = 0; i < n; i++) {
+          const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+          const l = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+          sumL += l; sumLSq += l * l;
+          const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+          sumS += mx === 0 ? 0 : (mx - mn) / mx;
+          if (i + 1 < n) {
+            const l2 = (0.2126 * data[(i + 1) * 4] + 0.7152 * data[(i + 1) * 4 + 1] + 0.0722 * data[(i + 1) * 4 + 2]) / 255;
+            sumEdge += Math.abs(l - l2);
+          }
+        }
+        const avgL = sumL / n;
+        const std = Math.sqrt(Math.max(0, sumLSq / n - avgL * avgL));
+        const avgS = sumS / n;
+        const edge = sumEdge / n;
+        let score = 100;
+        if (avgL < 0.14 || avgL > 0.86) score -= 20;
+        if (std < 0.09) score -= 25;
+        if (avgS > 0.85) score -= 12;
+        if (edge < 0.02 || edge > 0.35) score -= 12;
+        $('#visualResult').innerHTML = `
+          <div class="metrics-grid">
+            <div class="metric-box"><div class="k">視覚スコア</div><div class="v">${Math.max(0, Math.round(score))} / 100</div></div>
+            <div class="metric-box"><div class="k">解像度</div><div class="v">${img.width}x${img.height}</div></div>
+            <div class="metric-box"><div class="k">平均輝度</div><div class="v">${avgL.toFixed(3)}</div></div>
+            <div class="metric-box"><div class="k">コントラスト(SD)</div><div class="v">${std.toFixed(3)}</div></div>
+            <div class="metric-box"><div class="k">平均彩度</div><div class="v">${avgS.toFixed(3)}</div></div>
+            <div class="metric-box"><div class="k">エッジ密度</div><div class="v">${edge.toFixed(3)}</div></div>
+          </div>
+        `;
+      };
+      img.src = URL.createObjectURL(file);
+    };
+    drop.onclick = () => fileInput.click();
+    fileInput.onchange = e => handleFile(e.target.files[0]);
+    drop.ondragover = e => e.preventDefault();
+    drop.ondrop = e => { e.preventDefault(); handleFile(e.dataTransfer.files[0]); };
+  }
+
+  if (toolId === 'context-manager') {
+    const copyBtn = $('#btnCopyHandoff');
+    if (copyBtn) {
+      copyBtn.onclick = async () => {
+        await navigator.clipboard.writeText(state.data.handoffMd || '');
+        setStatus('HANDOFF.md をコピーしました', false);
+      };
+    }
+    const form = $('#ctxForm');
+    if (form) {
+      form.onsubmit = async e => {
+        e.preventDefault();
+        setStatus('コンテキスト登録中…', true);
+        await api('./api/context/add', {
+          method: 'POST',
+          body: JSON.stringify({
+            project: state.registry.activeProjectId,
+            type: $('#ctxType').value,
+            agent: $('#ctxAgent').value,
+            tags: $('#ctxTags').value,
+            title: $('#ctxTitle').value,
+            body: $('#ctxBody').value,
+          }),
+        });
+        await refreshAll();
+      };
+    }
+    document.querySelectorAll('[data-toggle-ctx]').forEach(btn => {
+      btn.onclick = async () => {
+        await api('./api/context/status', {
+          method: 'POST',
+          body: JSON.stringify({ project: state.registry.activeProjectId, id: btn.dataset.toggleCtx, status: btn.dataset.next }),
+        });
+        await refreshAll();
+      };
+    });
+  }
+
+  if (toolId === 'cost-tracker' && $('#costForm')) {
+    $('#costForm').onsubmit = async e => {
+      e.preventDefault();
+      setStatus('コスト記録中…', true);
+      await api('./api/cost/add', {
+        method: 'POST',
+        body: JSON.stringify({
+          project: state.registry.activeProjectId,
+          model: $('#costModel').value,
+          inputTokens: Number($('#costIn').value),
+          outputTokens: Number($('#costOut').value),
+          durationMin: Number($('#costMin').value),
+          task: $('#costTask').value,
+        }),
+      });
+      await refreshAll();
+    };
+  }
+
+  if (toolId === 'asset-pipeline' && $('#btnImportAssets') && !state.staticMode) {
+    $('#btnImportAssets').onclick = async () => {
+      setStatus('Unityへアセット取り込み中…', true);
+      await api('./api/run', {
+        method: 'POST',
+        body: JSON.stringify({ toolId: 'asset-pipeline', project: state.registry.activeProjectId, options: { executeImport: true } }),
+      });
+      await refreshAll();
+    };
+  }
+
+  if (toolId === 'game-simulator' && $('#btnRunSim')) {
+    $('#btnRunSim').onclick = async () => {
+      setStatus('大量自動プレイ実行中…', true);
+      await api('./api/run', {
+        method: 'POST',
+        body: JSON.stringify({
+          toolId: 'game-simulator',
+          project: state.registry.activeProjectId,
+          options: { iterations: Number($('#simIter').value), seed: Number($('#simSeed').value) },
+        }),
+      });
+      await refreshAll();
+    };
+  }
+
+  if (toolId === 'regression-tester' && $('#btnCompareSnap') && !state.staticMode) {
+    $('#btnCompareSnap').onclick = async () => {
+      setStatus('ベースラインと比較中…', true);
+      await api('./api/run', {
+        method: 'POST',
+        body: JSON.stringify({
+          toolId: 'regression-tester',
+          project: state.registry.activeProjectId,
+          options: { baseSnapshotId: $('#baseSnapSelect').value },
+        }),
+      });
+      await refreshAll();
+    };
+  }
+
+  if (toolId === 'crash-log-analyzer' && $('#btnCopyFixPrompt')) {
+    $('#btnCopyFixPrompt').onclick = async () => {
+      const rep = getReport('crash-log-analyzer');
+      await navigator.clipboard.writeText(rep?.details?.aiFixPrompt || '');
+      setStatus('AI修正プロンプトをコピーしました', false);
+    };
+  }
+
+  if (toolId === 'mobile-profiler' && $('#btnRunMobileBench') && !state.staticMode) {
+    $('#btnRunMobileBench').onclick = async () => {
+      setStatus('スマホ実機ベンチマーク計測中 (2秒)…', true);
+      const frames = [];
+      let last = performance.now();
+      const start = last;
+      await new Promise(resolve => {
+        function step(now) {
+          frames.push(now - last);
+          last = now;
+          if (now - start < 2000) requestAnimationFrame(step);
+          else resolve();
+        }
+        requestAnimationFrame(step);
+      });
+      frames.sort((a, b) => a - b);
+      const avgMs = frames.reduce((a, b) => a + b, 0) / Math.max(1, frames.length);
+      const avgFps = Number((1000 / Math.max(1, avgMs)).toFixed(1));
+      const p95 = Number((frames[Math.floor(frames.length * 0.95)] || avgMs).toFixed(1));
+      const maxMs = frames[frames.length - 1] || avgMs;
+      const minFps = Number((1000 / Math.max(1, maxMs)).toFixed(1));
+
+      let gpuRenderer = 'WebGL unavailable';
+      let maxTextureSize = 0;
+      try {
+        const c = document.createElement('canvas');
+        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        if (gl) {
+          maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 0;
+          const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+          gpuRenderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+        }
+      } catch {}
+
+      const jsHeapMB = performance.memory ? Number((performance.memory.usedJSHeapSize / (1024 * 1024)).toFixed(1)) : null;
+      const isMobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
+      const device = isMobile ? (navigator.userAgent.match(/iPhone|iPad|Android [0-9.]+/)?.[0] || 'Mobile') : 'Desktop Browser';
+
+      await api('./api/mobile-profile/add', {
+        method: 'POST',
+        body: JSON.stringify({
+          project: state.registry.activeProjectId,
+          device,
+          userAgent: navigator.userAgent,
+          viewport: `${window.innerWidth}x${window.innerHeight}`,
+          dpr: Number((window.devicePixelRatio || 1).toFixed(2)),
+          avgFps,
+          minFps,
+          p95FrameMs: p95,
+          jsHeapMB,
+          deviceMemoryGB: navigator.deviceMemory || null,
+          cores: navigator.hardwareConcurrency || null,
+          gpuRenderer,
+          maxTextureSize,
+          note: $('#mpNote')?.value || '',
+        }),
+      });
+      await refreshAll();
+    };
+  }
+
+  if (toolId === 'playtest-feedback') {
+    const form = $('#fbForm');
+    if (form) {
+      form.onsubmit = async e => {
+        e.preventDefault();
+        setStatus('フィードバック送信中…', true);
+        let imageBase64 = null;
+        const file = $('#fbImage')?.files?.[0];
+        if (file) {
+          imageBase64 = await new Promise(resolve => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.readAsDataURL(file);
+          });
+        }
+        await api('./api/feedback/add', {
+          method: 'POST',
+          body: JSON.stringify({
+            project: state.registry.activeProjectId,
+            category: $('#fbCategory').value,
+            severity: $('#fbSeverity').value,
+            title: $('#fbTitle').value,
+            note: $('#fbNote').value,
+            device: /iPhone|iPad|Android/i.test(navigator.userAgent) ? 'Mobile PWA' : 'Desktop',
+            imageBase64,
+          }),
+        });
+        await refreshAll();
+      };
+    }
+    document.querySelectorAll('[data-toggle-fb]').forEach(btn => {
+      btn.onclick = async () => {
+        await api('./api/feedback/status', {
+          method: 'POST',
+          body: JSON.stringify({ project: state.registry.activeProjectId, id: btn.dataset.toggleFb, status: btn.dataset.next }),
+        });
+        await refreshAll();
+      };
+    });
+  }
+}
+
+function renderMain() {
+  if (!state.data) return;
+  if (state.activeView === 'overview') renderOverview();
+  else renderToolView(state.activeView);
+}
+
+// === Mobile & Global Controls ===
+$('#btnOpenMenu').onclick = () => $('#sidebar').classList.add('open');
+$('#btnCloseMenu').onclick = closeMobileMenu;
+$('#tabMenuBtn').onclick = () => $('#sidebar').classList.toggle('open');
+document.querySelectorAll('[data-quick-view]').forEach(btn => {
+  btn.onclick = () => {
+    state.activeView = btn.dataset.quickView;
+    closeMobileMenu();
+    renderSidebar();
+    renderMain();
+  };
+});
+
+$('#projectSelect').onchange = async e => {
+  const id = e.target.value;
+  if (state.staticMode) {
+    state.registry.activeProjectId = id;
+    await refreshAll();
+    return;
+  }
+  await api('./api/projects/activate', { method: 'POST', body: JSON.stringify({ id }) });
+  await refreshAll();
+};
+
+$('#btnRunAll').onclick = async () => {
+  setStatus('全8ツールを一括実行中…', true);
+  try {
+    await api('./api/run', { method: 'POST', body: JSON.stringify({ toolId: 'all', project: state.registry.activeProjectId }) });
+    await refreshAll();
+  } catch (e) {
+    setStatus(`エラー: ${e.message}`, false);
+  }
+};
+
+$('#btnSnapshot').onclick = async () => {
+  const label = prompt('スナップショットのラベル名を入力してください', 'checkpoint');
+  if (!label) return;
+  setStatus('スナップショット保存中…', true);
+  await api('./api/snapshot/create', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, label }) });
+  await refreshAll();
+};
+
+$('#btnAddProject').onclick = () => $('#projectModal').showModal();
+$('#btnCancelModal').onclick = () => $('#projectModal').close();
+$('#projectForm').onsubmit = async e => {
+  e.preventDefault();
+  setStatus('プロジェクト登録中…', true);
+  try {
+    await api('./api/projects/register', {
+      method: 'POST',
+      body: JSON.stringify({ root: $('#newProjRoot').value.trim(), name: $('#newProjName').value.trim() || undefined }),
+    });
+    $('#projectModal').close();
+    $('#newProjRoot').value = '';
+    $('#newProjName').value = '';
+    await refreshAll();
+  } catch (err) {
+    setStatus(`登録失敗: ${err.message}`, false);
+  }
+};
+
+$('#pinForm').onsubmit = async e => {
+  e.preventDefault();
+  const pin = $('#pinInput').value.trim();
+  const res = await fetch('./api/auth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin }),
+  });
+  if (res.ok) {
+    state.pin = pin;
+    sessionStorage.setItem('ky_hub_pin', pin);
+    $('#pinModal').close();
+    await refreshAll();
+  } else {
+    $('#pinError').textContent = 'PINが違います';
+  }
+};
+
+// === PWA Service Worker & Install Prompt ===
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  state.deferredInstallPrompt = e;
+  const btn = $('#btnInstallPwa');
+  if (btn) {
+    btn.hidden = false;
+    btn.onclick = async () => {
+      state.deferredInstallPrompt.prompt();
+      await state.deferredInstallPrompt.userChoice;
+      btn.hidden = true;
+    };
+  }
+});
+
+refreshAll();
