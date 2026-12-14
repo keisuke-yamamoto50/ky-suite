@@ -22,8 +22,8 @@ function esc(str) {
 function setStatus(text, isBusy = false) {
   state.busy = isBusy;
   $('#statusBadge').textContent = text;
-  $('#btnRunAll').disabled = isBusy || state.staticMode;
-  $('#btnSnapshot').disabled = isBusy || state.staticMode;
+  $('#btnRunAll').disabled = isBusy;
+  $('#btnSnapshot').disabled = isBusy;
   $('#btnAddProject').disabled = state.staticMode;
 }
 
@@ -168,6 +168,161 @@ async function refreshAll() {
       setStatus(`オフライン: ${err.message}`, false);
     }
   }
+}
+
+function runBrowserBattleSimulator(iterations = 500, baseSeed = 20261214, maxTicks = 400) {
+  const units = [
+    { id: 'ashigaru', hp: 100, atk: 14, def: 8, range: 1, speed: 3.0, morale: 100 },
+    { id: 'yari', hp: 110, atk: 15, def: 10, range: 1.5, speed: 2.7, morale: 105 },
+    { id: 'cavalry', hp: 120, atk: 20, def: 9, range: 1, speed: 4.8, morale: 110 },
+    { id: 'bow', hp: 80, atk: 16, def: 5, range: 6, speed: 3.2, morale: 90 },
+    { id: 'matchlock', hp: 78, atk: 22, def: 4, range: 5.5, speed: 2.6, morale: 92 },
+  ];
+  const counter = {
+    yari: { cavalry: 1.45, ashigaru: 1.05 },
+    cavalry: { bow: 1.45, matchlock: 1.4, ashigaru: 1.15 },
+    bow: { yari: 1.25, ashigaru: 1.2 },
+    matchlock: { yari: 1.35, cavalry: 1.15 },
+    ashigaru: { bow: 1.15, matchlock: 1.15 },
+  };
+  const makeRng = seed => {
+    let a = seed >>> 0;
+    return () => {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+  const started = performance.now();
+  let blueWins = 0, redWins = 0, draws = 0, timeouts = 0, totalTicks = 0;
+  const unitStats = {};
+  for (let i = 0; i < iterations; i++) {
+    const rng = makeRng(baseSeed + i);
+    const pick = () => {
+      const u = units[Math.floor(rng() * units.length)];
+      return { ...u, hpTotal: u.hp * 10, moraleNow: u.morale };
+    };
+    const blue = [pick(), pick(), pick()];
+    const red = [pick(), pick(), pick()];
+    let dist = 18, tick = 0;
+    const alive = a => a.filter(s => s.hpTotal > 0 && s.moraleNow > 0);
+    while (tick < maxTicks) {
+      tick++;
+      const ba = alive(blue), ra = alive(red);
+      if (!ba.length || !ra.length) break;
+      if (dist > 1) dist = Math.max(1, dist - (ba[0].speed + ra[0].speed) * 0.25);
+      const step = (atk, def) => {
+        for (const a of atk) {
+          if (a.hpTotal <= 0 || a.moraleNow <= 0 || dist > a.range) continue;
+          const t = def[Math.floor(rng() * def.length)];
+          if (!t || t.hpTotal <= 0) continue;
+          const mult = counter[a.id]?.[t.id] ?? 1.0;
+          const dmg = Math.max(1, (a.atk * mult - t.def * 0.55) * (0.85 + rng() * 0.3) * (0.5 + a.moraleNow / 200));
+          t.hpTotal -= dmg;
+          t.moraleNow -= dmg * 0.14;
+        }
+      };
+      step(ba, ra); step(ra, ba);
+    }
+    const bRem = alive(blue).length, rRem = alive(red).length;
+    const winner = bRem > 0 && rRem === 0 ? 'blue' : rRem > 0 && bRem === 0 ? 'red' : 'draw';
+    if (winner === 'blue') blueWins++; else if (winner === 'red') redWins++; else draws++;
+    if (tick >= maxTicks && winner === 'draw') timeouts++;
+    totalTicks += tick;
+    const rec = (arr, won) => arr.forEach(u => {
+      if (!unitStats[u.id]) unitStats[u.id] = { appearances: 0, wins: 0 };
+      unitStats[u.id].appearances++;
+      if (won) unitStats[u.id].wins++;
+    });
+    rec(blue, winner === 'blue'); rec(red, winner === 'red');
+  }
+  const elapsedMs = Math.round(performance.now() - started);
+  const unitWinRates = {};
+  const issues = [];
+  for (const [id, st] of Object.entries(unitStats)) {
+    const rate = st.appearances ? Number(((st.wins / st.appearances) * 100).toFixed(1)) : 0;
+    unitWinRates[id] = { ...st, winRate: rate };
+    if (st.appearances >= 20 && (rate >= 68 || rate <= 32)) {
+      issues.push({ severity: 'warn', category: 'balance-skew', message: `兵種 "${id}" の勝率が偏っています (${rate}%)`, suggestion: '相性倍率や攻撃力を調整してください。' });
+    }
+  }
+  const score = Math.max(0, 100 - issues.length * 8);
+  return {
+    toolId: 'game-simulator',
+    toolName: 'KY Game Simulator',
+    timestamp: new Date().toISOString(),
+    score,
+    grade: score >= 92 ? 'S' : score >= 82 ? 'A' : score >= 70 ? 'B' : 'C',
+    status: issues.length ? 'warn' : 'pass',
+    summary: `[スマホ実行] ${iterations} 戦を ${elapsedMs}ms で自動プレイ検証 (平均 ${(totalTicks / iterations).toFixed(1)} tick / タイムアウト ${((timeouts / iterations) * 100).toFixed(1)}%)`,
+    issueCounts: { error: 0, warn: issues.length, info: 0 },
+    metrics: {
+      iterations,
+      baseSeed,
+      elapsedMs,
+      blueWinRate: Number(((blueWins / iterations) * 100).toFixed(1)),
+      redWinRate: Number(((redWins / iterations) * 100).toFixed(1)),
+      timeoutRate: Number(((timeouts / iterations) * 100).toFixed(2)),
+    },
+    issues,
+    details: { unitWinRates },
+  };
+}
+
+async function runBrowserMobileBenchmark(note = '') {
+  const frames = [];
+  let last = performance.now();
+  const start = last;
+  await new Promise(resolve => {
+    function step(now) {
+      frames.push(now - last);
+      last = now;
+      if (now - start < 2000) requestAnimationFrame(step);
+      else resolve();
+    }
+    requestAnimationFrame(step);
+  });
+  frames.sort((a, b) => a - b);
+  const avgMs = frames.reduce((a, b) => a + b, 0) / Math.max(1, frames.length);
+  const avgFps = Number((1000 / Math.max(1, avgMs)).toFixed(1));
+  const p95 = Number((frames[Math.floor(frames.length * 0.95)] || avgMs).toFixed(1));
+  const minFps = Number((1000 / Math.max(1, frames[frames.length - 1] || avgMs)).toFixed(1));
+  let gpuRenderer = 'WebGL';
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2') || c.getContext('webgl');
+    if (gl) {
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      gpuRenderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    }
+  } catch {}
+  const isMobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
+  const device = isMobile ? (navigator.userAgent.match(/iPhone|iPad|Android [0-9.]+/)?.[0] || 'Mobile') : 'Desktop Browser';
+  return {
+    id: 'mp-local-' + Date.now(),
+    timestamp: new Date().toISOString(),
+    device,
+    viewport: `${window.innerWidth}x${window.innerHeight}`,
+    dpr: Number((window.devicePixelRatio || 1).toFixed(2)),
+    avgFps,
+    minFps,
+    p95FrameMs: p95,
+    gpuRenderer,
+    note: note || 'スマホPWA計測',
+  };
+}
+
+function updateInMemoryReport(newRep) {
+  if (!state.data?.suite?.reports) return;
+  const idx = state.data.suite.reports.findIndex(r => r.toolId === newRep.toolId);
+  if (idx >= 0) state.data.suite.reports[idx] = newRep;
+  else state.data.suite.reports.push(newRep);
+  const scored = state.data.suite.reports.filter(r => typeof r.score === 'number');
+  const avg = scored.length ? Math.round(scored.reduce((a, r) => a + r.score, 0) / scored.length) : 0;
+  state.data.suite.overallScore = avg;
+  state.data.suite.overallGrade = avg >= 92 ? 'S' : avg >= 82 ? 'A' : avg >= 70 ? 'B' : avg >= 55 ? 'C' : 'D';
+  state.data.suite.timestamp = new Date().toISOString();
 }
 
 function getReport(toolId) {
@@ -349,8 +504,8 @@ function renderToolView(toolId) {
         </div>
       </div>
       <div class="row">
-        <button id="btnRunSingle" class="btn btn-primary" ${state.staticMode ? 'disabled' : ''}>
-          ${state.staticMode ? 'PC接続時に実行可能' : '▶ このツールを実行'}
+        <button id="btnRunSingle" class="btn btn-primary">
+          ${state.staticMode ? '▶ スマホで検証を実行' : '▶ このツールを実行'}
         </button>
       </div>
     </div>
@@ -479,7 +634,7 @@ function renderToolView(toolId) {
         <p class="muted">今開いている端末(スマホ/PC)のFPS・フレーム安定性・WebGL GPU・メモリを約2秒間計測して記録します。</p>
         <div class="row">
           <input type="text" id="mpNote" placeholder="メモ (例: iPhone15 Safari 合戦テスト)" style="flex:1;min-width:180px">
-          <button id="btnRunMobileBench" class="btn btn-primary" ${state.staticMode ? 'disabled' : ''}>📱 実機ベンチマーク計測＆送信</button>
+          <button id="btnRunMobileBench" class="btn btn-primary">📱 実機ベンチマーク計測</button>
         </div>
         <div id="mpLiveResult" style="margin-top:10px"></div>
       </div>
@@ -716,12 +871,11 @@ function renderToolView(toolId) {
     html += `
       <div class="card">
         <h3 style="margin-top:0">大量自動プレイ結果・実行</h3>
-        ${state.staticMode ? '' : `
         <div class="row" style="margin-bottom:12px">
           <label>試行回数 <input type="number" id="simIter" value="500" min="10" max="5000" style="width:90px"></label>
           <label>シード <input type="number" id="simSeed" value="20261214" style="width:110px"></label>
           <button id="btnRunSim" class="btn btn-primary">⚔️ 自動プレイ実行</button>
-        </div>`}
+        </div>
         ${Object.keys(unitWinRates).length ? `
           <div class="table-scroll">
           <table>
@@ -836,8 +990,12 @@ function renderToolView(toolId) {
 
 function bindToolEvents(toolId) {
   const runBtn = $('#btnRunSingle');
-  if (runBtn && !state.staticMode) {
+  if (runBtn) {
     runBtn.onclick = async () => {
+      if (state.staticMode) {
+        await runMobileStaticTool(toolId);
+        return;
+      }
       setStatus(`${toolId} を実行中…`, true);
       try {
         await api('./api/run', { method: 'POST', body: JSON.stringify({ toolId, project: state.registry.activeProjectId }) });
@@ -1085,13 +1243,24 @@ function bindToolEvents(toolId) {
 
   if (toolId === 'game-simulator' && $('#btnRunSim')) {
     $('#btnRunSim').onclick = async () => {
+      const iterations = Number($('#simIter').value || 500);
+      const seed = Number($('#simSeed').value || 20261214);
+      if (state.staticMode) {
+        setStatus(`スマホ内で ${iterations} 戦シミュレーション中…`, true);
+        const rep = runBrowserBattleSimulator(iterations, seed);
+        updateInMemoryReport(rep);
+        renderSidebar();
+        renderMain();
+        setStatus(`スマホ自動プレイ完了 (${rep.metrics.elapsedMs}ms)`, false);
+        return;
+      }
       setStatus('大量自動プレイ実行中…', true);
       await api('./api/run', {
         method: 'POST',
         body: JSON.stringify({
           toolId: 'game-simulator',
           project: state.registry.activeProjectId,
-          options: { iterations: Number($('#simIter').value), seed: Number($('#simSeed').value) },
+          options: { iterations, seed },
         }),
       });
       await refreshAll();
@@ -1121,62 +1290,35 @@ function bindToolEvents(toolId) {
     };
   }
 
-  if (toolId === 'mobile-profiler' && $('#btnRunMobileBench') && !state.staticMode) {
+  if (toolId === 'mobile-profiler' && $('#btnRunMobileBench')) {
     $('#btnRunMobileBench').onclick = async () => {
       setStatus('スマホ実機ベンチマーク計測中 (2秒)…', true);
-      const frames = [];
-      let last = performance.now();
-      const start = last;
-      await new Promise(resolve => {
-        function step(now) {
-          frames.push(now - last);
-          last = now;
-          if (now - start < 2000) requestAnimationFrame(step);
-          else resolve();
-        }
-        requestAnimationFrame(step);
-      });
-      frames.sort((a, b) => a - b);
-      const avgMs = frames.reduce((a, b) => a + b, 0) / Math.max(1, frames.length);
-      const avgFps = Number((1000 / Math.max(1, avgMs)).toFixed(1));
-      const p95 = Number((frames[Math.floor(frames.length * 0.95)] || avgMs).toFixed(1));
-      const maxMs = frames[frames.length - 1] || avgMs;
-      const minFps = Number((1000 / Math.max(1, maxMs)).toFixed(1));
-
-      let gpuRenderer = 'WebGL unavailable';
-      let maxTextureSize = 0;
-      try {
-        const c = document.createElement('canvas');
-        const gl = c.getContext('webgl2') || c.getContext('webgl');
-        if (gl) {
-          maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 0;
-          const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-          gpuRenderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
-        }
-      } catch {}
-
-      const jsHeapMB = performance.memory ? Number((performance.memory.usedJSHeapSize / (1024 * 1024)).toFixed(1)) : null;
-      const isMobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
-      const device = isMobile ? (navigator.userAgent.match(/iPhone|iPad|Android [0-9.]+/)?.[0] || 'Mobile') : 'Desktop Browser';
-
+      const session = await runBrowserMobileBenchmark($('#mpNote')?.value || '');
+      if (state.staticMode) {
+        if (!state.data.mobileProfiles) state.data.mobileProfiles = { sessions: [] };
+        state.data.mobileProfiles.sessions.unshift(session);
+        const sList = state.data.mobileProfiles.sessions;
+        const sc = session.avgFps < 30 ? 60 : session.avgFps < 50 ? 85 : 100;
+        updateInMemoryReport({
+          toolId: 'mobile-profiler',
+          toolName: 'KY Mobile Profiler',
+          timestamp: session.timestamp,
+          score: sc,
+          grade: sc >= 92 ? 'S' : sc >= 82 ? 'A' : 'B',
+          status: sc < 70 ? 'fail' : sc < 90 ? 'warn' : 'pass',
+          summary: `[スマホ実機計測] ${session.avgFps}fps (最低 ${session.minFps}fps / GPU: ${session.gpuRenderer})`,
+          issueCounts: { error: sc < 70 ? 1 : 0, warn: sc >= 70 && sc < 90 ? 1 : 0, info: 0 },
+          metrics: { sessionCount: sList.length, avgFpsAll: session.avgFps, worstMinFps: session.minFps, latestDevice: session.device },
+          issues: [],
+        });
+        renderSidebar();
+        renderMain();
+        setStatus(`実機計測完了 (${session.avgFps}fps)`, false);
+        return;
+      }
       await api('./api/mobile-profile/add', {
         method: 'POST',
-        body: JSON.stringify({
-          project: state.registry.activeProjectId,
-          device,
-          userAgent: navigator.userAgent,
-          viewport: `${window.innerWidth}x${window.innerHeight}`,
-          dpr: Number((window.devicePixelRatio || 1).toFixed(2)),
-          avgFps,
-          minFps,
-          p95FrameMs: p95,
-          jsHeapMB,
-          deviceMemoryGB: navigator.deviceMemory || null,
-          cores: navigator.hardwareConcurrency || null,
-          gpuRenderer,
-          maxTextureSize,
-          note: $('#mpNote')?.value || '',
-        }),
+        body: JSON.stringify({ project: state.registry.activeProjectId, ...session }),
       });
       await refreshAll();
     };
@@ -1254,8 +1396,72 @@ $('#projectSelect').onchange = async e => {
   await refreshAll();
 };
 
+async function runMobileStaticTool(toolId) {
+  if (toolId === 'game-simulator') {
+    setStatus('スマホ内で500戦シミュレーション実行中…', true);
+    const rep = runBrowserBattleSimulator(500, 20261214);
+    updateInMemoryReport(rep);
+    renderSidebar();
+    renderMain();
+    setStatus(`スマホ検証完了 (${rep.metrics.elapsedMs}ms)`, false);
+    return;
+  }
+  if (toolId === 'mobile-profiler') {
+    setStatus('スマホ実機ベンチマーク計測中 (2秒)…', true);
+    const s = await runBrowserMobileBenchmark('スマホ一括検証');
+    if (!state.data.mobileProfiles) state.data.mobileProfiles = { sessions: [] };
+    state.data.mobileProfiles.sessions.unshift(s);
+    const sc = s.avgFps < 30 ? 60 : s.avgFps < 50 ? 85 : 100;
+    updateInMemoryReport({
+      toolId: 'mobile-profiler',
+      toolName: 'KY Mobile Profiler',
+      timestamp: s.timestamp,
+      score: sc,
+      grade: sc >= 92 ? 'S' : sc >= 82 ? 'A' : 'B',
+      status: sc < 70 ? 'fail' : sc < 90 ? 'warn' : 'pass',
+      summary: `[スマホ実機計測] ${s.avgFps}fps (最低 ${s.minFps}fps / GPU: ${s.gpuRenderer})`,
+      issueCounts: { error: sc < 70 ? 1 : 0, warn: sc >= 70 && sc < 90 ? 1 : 0, info: 0 },
+      metrics: { sessionCount: state.data.mobileProfiles.sessions.length, avgFpsAll: s.avgFps, worstMinFps: s.minFps, latestDevice: s.device },
+      issues: [],
+    });
+    renderSidebar();
+    renderMain();
+    setStatus(`実機計測完了 (${s.avgFps}fps)`, false);
+    return;
+  }
+  if (toolId === 'tech-library') {
+    const merged = getMergedLibraryData(getReport('tech-library'));
+    updateInMemoryReport({
+      toolId: 'tech-library',
+      toolName: 'KY Tech Library',
+      timestamp: new Date().toISOString(),
+      score: 100,
+      grade: 'S',
+      status: 'pass',
+      summary: `[スマホ再集計] 記事 ${merged.articles.length}件 / 検証ノート ${merged.notes.length}件`,
+      issueCounts: { error: 0, warn: 0, info: 0 },
+      metrics: { totalArticles: merged.articles.length, verificationNoteCount: merged.notes.length },
+      issues: [],
+      details: { articles: merged.articles, notes: merged.notes },
+    });
+    renderSidebar();
+    renderMain();
+    setStatus('図書館データを再集計しました', false);
+    return;
+  }
+  setStatus('この項目は最新PCスナップショットを表示中（スマホ計測は実機/シミュ/視覚/図書館が即時実行可能）', false);
+}
+
 $('#btnRunAll').onclick = async () => {
-  setStatus('全8ツールを一括実行中…', true);
+  if (state.staticMode) {
+    setStatus('スマホ内で実行可能な検証を一括実行中…', true);
+    await runMobileStaticTool('mobile-profiler');
+    await runMobileStaticTool('game-simulator');
+    await runMobileStaticTool('tech-library');
+    setStatus('スマホ一括検証完了（実機FPS + 500戦シミュ + 図書館再集計）', false);
+    return;
+  }
+  setStatus('全17ツールを一括実行中…', true);
   try {
     await api('./api/run', { method: 'POST', body: JSON.stringify({ toolId: 'all', project: state.registry.activeProjectId }) });
     await refreshAll();
@@ -1267,6 +1473,15 @@ $('#btnRunAll').onclick = async () => {
 $('#btnSnapshot').onclick = async () => {
   const label = prompt('スナップショットのラベル名を入力してください', 'checkpoint');
   if (!label) return;
+  if (state.staticMode) {
+    const snap = { id: new Date().toISOString().slice(0, 19) + '_' + label, label, overallScore: state.data?.suite?.overallScore ?? 0 };
+    if (!state.data.snapshots) state.data.snapshots = [];
+    state.data.snapshots.unshift(snap);
+    localStorage.setItem('ky_mobile_snapshots_v1', JSON.stringify(state.data.snapshots.slice(0, 20)));
+    setStatus(`スマホ内にスナップショット "${label}" を保存しました`, false);
+    renderMain();
+    return;
+  }
   setStatus('スナップショット保存中…', true);
   await api('./api/snapshot/create', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, label }) });
   await refreshAll();
