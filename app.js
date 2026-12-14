@@ -7,6 +7,7 @@ const state = {
   staticBundle: null,
   pin: sessionStorage.getItem('ky_hub_pin') || '',
   deferredInstallPrompt: null,
+  selectedIssues: new Map(),
 };
 
 const $ = sel => document.querySelector(sel);
@@ -479,19 +480,70 @@ function renderSidebar() {
   });
 }
 
-function renderIssues(issues = []) {
+function makeIssueKey(toolName, issue) {
+  return `${toolName}|${issue.severity || 'info'}|${issue.file || ''}|${issue.line || ''}|${issue.message || ''}`;
+}
+
+function updateSelectedIssueBadge() {
+  const el = $('#selectedIssueCount');
+  if (el) el.textContent = String(state.selectedIssues.size);
+}
+
+function buildAiFixPromptText() {
+  const projectName = state.data?.project?.name || 'Project';
+  const mode = $('#pbTargetAi')?.value || 'general';
+  const extra = ($('#pbExtraNote')?.value || '').trim();
+  const items = [...state.selectedIssues.values()];
+
+  const headerByMode = {
+    general: `以下の QA 課題を「${projectName}」で修正してください。原因を確認し、安全な修正を適用したうえで検証結果を報告してください。`,
+    codex: `You are fixing QA issues in "${projectName}". Inspect each file/line below, apply clean minimal fixes without breaking existing behavior, and verify compilation/tests.`,
+    minimal: `「${projectName}」の以下の課題について、既存仕様・UIレイアウトを壊さない最小差分で修正してください。`,
+  };
+
+  const lines = [headerByMode[mode] || headerByMode.general];
+  if (extra) lines.push(`追加制約: ${extra}`);
+  lines.push('');
+
+  if (items.length === 0) {
+    lines.push('（※ まだ課題がチェックされていません。「⚠️ 全ツールのErrorを一括選択」を押すか、各ツールの課題にチェックを入れてください）');
+  } else {
+    lines.push(`## 修正対象リスト (${items.length}件)`);
+    items.forEach((it, idx) => {
+      const loc = it.file ? `\`${it.file}${it.line ? `:${it.line}` : ''}\`` : 'プロジェクト全体';
+      lines.push(`${idx + 1}. **[${String(it.severity || 'warn').toUpperCase()}] [${it.toolName}]** ${loc}`);
+      lines.push(`   - 症状: ${it.message}`);
+      if (it.suggestion) lines.push(`   - 修正方針: ${it.suggestion}`);
+    });
+    lines.push('');
+    lines.push('## 修正後の確認');
+    lines.push('- 修正完了後、該当箇所のビルド/テストおよび `node E:\\Unity\\KY-Suite\\ky.mjs run all` で課題が解消されたことを確認してください。');
+  }
+  return lines.join('\n');
+}
+
+function renderIssues(issues = [], toolName = '') {
   if (!issues.length) return `<p class="muted">問題は検出されていません。</p>`;
-  return `<div class="issue-list">${issues.slice(0, 50).map(i => `
+  return `<div class="issue-list">${issues.slice(0, 50).map(i => {
+    const key = makeIssueKey(toolName || state.activeView, i);
+    const checked = state.selectedIssues.has(key) ? 'checked' : '';
+    return `
     <div class="issue-item ${esc(i.severity)}">
-      <div class="issue-meta">
-        <strong class="sev-${esc(i.severity)}">[${esc(i.severity).toUpperCase()}]</strong>
-        ${i.category ? `<span>${esc(i.category)}</span>` : ''}
-        ${i.file ? ` · <code>${esc(i.file)}${i.line ? `:${i.line}` : ''}</code>` : ''}
+      <div class="row" style="align-items:flex-start;gap:8px;flex-wrap:nowrap">
+        <input type="checkbox" class="issue-pick-chk" data-issue-key="${esc(key)}" data-issue-tool="${esc(toolName || state.activeView)}" data-issue-sev="${esc(i.severity || 'info')}" data-issue-file="${esc(i.file || '')}" data-issue-line="${esc(i.line || '')}" data-issue-msg="${esc(i.message || '')}" data-issue-sug="${esc(i.suggestion || '')}" ${checked} style="margin-top:3px;width:18px;height:18px;flex-shrink:0">
+        <div style="flex:1;min-width:0">
+          <div class="issue-meta">
+            <strong class="sev-${esc(i.severity)}">[${esc(i.severity).toUpperCase()}]</strong>
+            ${i.category ? `<span>${esc(i.category)}</span>` : ''}
+            ${i.file ? ` · <code>${esc(i.file)}${i.line ? `:${i.line}` : ''}</code>` : ''}
+          </div>
+          <div class="issue-msg">${esc(i.message)}</div>
+          ${i.suggestion ? `<div class="issue-sug">💡 ${esc(i.suggestion)}</div>` : ''}
+        </div>
       </div>
-      <div class="issue-msg">${esc(i.message)}</div>
-      ${i.suggestion ? `<div class="issue-sug">💡 ${esc(i.suggestion)}</div>` : ''}
     </div>
-  `).join('')}</div>`;
+  `;
+  }).join('')}</div>`;
 }
 
 function renderOverview() {
@@ -517,6 +569,7 @@ function renderOverview() {
         </div>
       </div>
       <div class="row">
+        <button id="btnOpenPromptFromOverview" class="btn btn-primary">🤖 チェック課題からAI修正プロンプト作成</button>
         <button id="btnCopyAiMd" class="btn btn-secondary">📋 AI向けQAサマリーをコピー</button>
       </div>
     </div>
@@ -565,6 +618,13 @@ function renderOverview() {
       if (!aiSummaryMd) return alert('レポートがまだありません。');
       await navigator.clipboard.writeText(aiSummaryMd);
       setStatus('AI向けQAサマリーをコピーしました', false);
+    };
+  }
+  const openPb = $('#btnOpenPromptFromOverview');
+  if (openPb) {
+    openPb.onclick = () => {
+      $('#pbOutputText').value = buildAiFixPromptText();
+      $('#promptBuilderModal').showModal();
     };
   }
 }
@@ -1121,8 +1181,11 @@ function renderToolView(toolId) {
 
     html += `
       <div class="card">
-        <h3 style="margin-top:0">検出された課題 (E:${rep.issueCounts.error} / W:${rep.issueCounts.warn} / I:${rep.issueCounts.info})</h3>
-        ${renderIssues(rep.issues)}
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">検出された課題 (E:${rep.issueCounts.error} / W:${rep.issueCounts.warn} / I:${rep.issueCounts.info})</h3>
+          <button id="btnBuildToolPrompt" class="btn btn-sm btn-secondary">🤖 選択課題でAIプロンプト作成</button>
+        </div>
+        ${renderIssues(rep.issues, rep.toolName)}
       </div>
     `;
   }
@@ -1132,6 +1195,32 @@ function renderToolView(toolId) {
 }
 
 function bindToolEvents(toolId) {
+  document.querySelectorAll('.issue-pick-chk').forEach(chk => {
+    chk.onchange = () => {
+      const key = chk.dataset.issueKey;
+      if (chk.checked) {
+        state.selectedIssues.set(key, {
+          toolName: chk.dataset.issueTool,
+          severity: chk.dataset.issueSev,
+          file: chk.dataset.issueFile,
+          line: chk.dataset.issueLine,
+          message: chk.dataset.issueMsg,
+          suggestion: chk.dataset.issueSug,
+        });
+      } else {
+        state.selectedIssues.delete(key);
+      }
+      updateSelectedIssueBadge();
+    };
+  });
+
+  if ($('#btnBuildToolPrompt')) {
+    $('#btnBuildToolPrompt').onclick = () => {
+      $('#pbOutputText').value = buildAiFixPromptText();
+      $('#promptBuilderModal').showModal();
+    };
+  }
+
   const runBtn = $('#btnRunSingle');
   if (runBtn) {
     runBtn.onclick = async () => {
@@ -1702,6 +1791,47 @@ $('#btnSnapshot').onclick = async () => {
   setStatus('スナップショット保存中…', true);
   await api('./api/snapshot/create', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, label }) });
   await refreshAll();
+};
+
+$('#btnOpenPromptBuilder').onclick = () => {
+  closeMobileMenu();
+  $('#pbOutputText').value = buildAiFixPromptText();
+  $('#promptBuilderModal').showModal();
+};
+$('#btnClosePromptModal').onclick = () => $('#promptBuilderModal').close();
+$('#pbTargetAi').onchange = () => { $('#pbOutputText').value = buildAiFixPromptText(); };
+$('#pbExtraNote').oninput = () => { $('#pbOutputText').value = buildAiFixPromptText(); };
+$('#btnSelectAllErrors').onclick = () => {
+  for (const r of state.data?.suite?.reports || []) {
+    for (const i of r.issues || []) {
+      if (i.severity === 'error') {
+        const key = makeIssueKey(r.toolName, i);
+        state.selectedIssues.set(key, {
+          toolName: r.toolName,
+          severity: i.severity,
+          file: i.file || '',
+          line: i.line || '',
+          message: i.message || '',
+          suggestion: i.suggestion || '',
+        });
+      }
+    }
+  }
+  updateSelectedIssueBadge();
+  $('#pbOutputText').value = buildAiFixPromptText();
+  renderMain();
+};
+$('#btnClearSelectedIssues').onclick = () => {
+  state.selectedIssues.clear();
+  updateSelectedIssueBadge();
+  $('#pbOutputText').value = buildAiFixPromptText();
+  renderMain();
+};
+$('#btnCopyBuiltPrompt').onclick = async () => {
+  const text = $('#pbOutputText').value;
+  await navigator.clipboard.writeText(text);
+  setStatus(`AI修正プロンプト (${state.selectedIssues.size}件) をコピーしました`, false);
+  $('#promptBuilderModal').close();
 };
 
 $('#btnLockVault').onclick = async () => {

@@ -37,6 +37,7 @@
 
       <div class="run-actions">
         <button id="btnRunAll" class="btn btn-primary">▶ 全18ツール一括検証</button>
+        <button id="btnOpenPromptBuilder" class="btn btn-secondary">🤖 AI修正プロンプト (<span id="selectedIssueCount">0</span>)</button>
         <button id="btnSnapshot" class="btn btn-secondary">📸 スナップショット保存</button>
         <button id="btnDeployPwa" class="btn btn-secondary" hidden>🚀 スマホ固定リンクへ公開</button>
         <button id="btnLockVault" class="btn btn-ghost btn-sm" hidden>🔒 ロック (鍵リセット)</button>
@@ -126,6 +127,37 @@
       <div class="modal-actions">
         <button type="button" id="vaultResetCacheBtn" class="btn btn-ghost">🧹 キャッシュ削除</button>
         <button type="submit" id="vaultSubmitBtn" class="btn btn-primary">復号して開く</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- AI修正プロンプトビルダーモーダル -->
+  <dialog id="promptBuilderModal" class="modal" style="width:min(680px, 95vw)">
+    <form method="dialog">
+      <div class="row space-between" style="margin-bottom:8px">
+        <h3 style="margin:0">🤖 KY AI Prompt Builder（1タップ修正依頼生成）</h3>
+        <button type="button" id="btnClosePromptModal" class="btn btn-sm btn-ghost">✕</button>
+      </div>
+      <p class="muted" style="margin-top:0">チェックした課題を束ねて、Codex / Antigravity / Claude へそのまま貼り付けられる修正プロンプトを生成します。</p>
+      <div class="form-grid">
+        <select id="pbTargetAi">
+          <option value="general">汎用（Antigravity / Codex / Claude）</option>
+          <option value="codex">Codex 向け（コード修正・テスト重視）</option>
+          <option value="minimal">最小差分モード（既存仕様を壊さない）</option>
+        </select>
+        <button type="button" id="btnSelectAllErrors" class="btn btn-sm btn-secondary">⚠️ 全ツールのErrorを一括選択</button>
+        <button type="button" id="btnClearSelectedIssues" class="btn btn-sm btn-ghost">選択クリア</button>
+      </div>
+      <div class="field">
+        <span>追加の制約・指示（任意）</span>
+        <input type="text" id="pbExtraNote" placeholder="例: 既存のセーブデータ互換性を保ち、修正後にコンパイル確認して">
+      </div>
+      <div class="field">
+        <span>生成された修正プロンプト</span>
+        <textarea id="pbOutputText" rows="12" style="width:100%;font-family:Consolas,monospace;font-size:12px" readonly></textarea>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btnCopyBuiltPrompt" class="btn btn-primary">📋 プロンプトをコピー</button>
       </div>
     </form>
   </dialog>
