@@ -333,6 +333,48 @@ function renderToolView(toolId) {
     </div>
   `;
 
+  if (toolId === 'tech-library') {
+    const articles = rep?.details?.articles || [];
+    const notes = rep?.details?.notes || [];
+    html += `
+      <div class="card">
+        <h3 style="margin-top:0">📚 AI技術図書館 — オフライン検索・閲覧（ローカルSQLite連携）</h3>
+        <p class="muted">デスクトップ版 KY Tech Library のローカルSQLiteデータをそのまま統合しています。スマホPWAでもオフライン検索・閲覧できます。</p>
+        <div class="field">
+          <input type="text" id="libSearchInput" placeholder="記事タイトル・概要・情報源で絞り込み検索...">
+        </div>
+        <div id="libArticleList" class="issue-list">
+          ${articles.length ? articles.map(a => `
+            <div class="issue-item" data-lib-text="${esc((a.title + ' ' + a.summary + ' ' + a.source_name).toLowerCase())}">
+              <div class="issue-meta">${esc(a.source_name)} · ${esc((a.published_at || '').slice(0, 10))} · ★${a.rating || 0}${a.is_favorite ? ' ⭐' : ''}</div>
+              <div class="issue-msg"><a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:none">${esc(a.title)}</a></div>
+              ${a.summary ? `<div class="muted" style="font-size:12px;margin-top:4px">${esc(a.summary)}</div>` : ''}
+            </div>
+          `).join('') : '<p class="muted">まだ記事がありません。PCの KYTechLibrary.exe で「RSS収集」または「URL手動登録」を実行すると自動でここへ同期されます。</p>'}
+        </div>
+      </div>
+      ${notes.length ? `
+      <div class="card">
+        <h3 style="margin-top:0">🧪 技術検証ノート (${notes.length}件)</h3>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>技術名</th><th>環境 / Ver</th><th>目的 / 解決策</th><th>評価</th></tr></thead>
+          <tbody>
+            ${notes.map(n => `
+              <tr>
+                <td><strong>${esc(n.technology_name)}</strong></td>
+                <td>${esc(n.environment)}<div class="muted" style="font-size:11px">${esc(n.version_used)}</div></td>
+                <td>${esc(n.purpose)}<div class="muted" style="font-size:12px">${esc(n.resolution)}</div></td>
+                <td>★${n.rating}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>` : ''}
+    `;
+  }
+
   if (toolId === 'visual-validator') {
     html += `
       <div class="card">
@@ -718,6 +760,15 @@ function bindToolEvents(toolId) {
       } catch (e) {
         setStatus(`エラー: ${e.message}`, false);
       }
+    };
+  }
+
+  if (toolId === 'tech-library' && $('#libSearchInput')) {
+    $('#libSearchInput').oninput = e => {
+      const q = e.target.value.trim().toLowerCase();
+      document.querySelectorAll('#libArticleList [data-lib-text]').forEach(el => {
+        el.style.display = !q || el.dataset.libText.includes(q) ? '' : 'none';
+      });
     };
   }
 
