@@ -202,7 +202,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
   const stamp = fmtShortDate(state.loadedExportedAt);
-  $('#modePill').textContent = isEncrypted ? `🔐 v5.3 (${stamp || 'AES-256'})` : `静的 v5.3 (${stamp})`;
+  $('#modePill').textContent = isEncrypted ? `🔐 v5.4 (${stamp || 'AES-256'})` : `静的 v5.4 (${stamp})`;
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   if ($('#updateBanner')) $('#updateBanner').style.display = 'none';
@@ -1004,6 +1004,24 @@ function renderOverview() {
   }
 }
 
+function loadLocalAiReqOverlay() {
+  try {
+    return JSON.parse(localStorage.getItem('ky_ai_req_room_v1') || '{"added":[],"patches":{}}');
+  } catch {
+    return { added: [], patches: {} };
+  }
+}
+
+function saveLocalAiReqOverlay(ov) {
+  localStorage.setItem('ky_ai_req_room_v1', JSON.stringify(ov));
+}
+
+function getMergedAiRequests(rep) {
+  const ov = loadLocalAiReqOverlay();
+  const base = (rep?.details?.requests || []).map(r => ({ ...r, ...(ov.patches[r.id] || {}) }));
+  return [...(ov.added || []), ...base];
+}
+
 function renderToolView(toolId) {
   const toolMeta = state.data.tools.find(t => t.id === toolId);
   const rep = getReport(toolId);
@@ -1029,6 +1047,72 @@ function renderToolView(toolId) {
       </div>
     </div>
   `;
+
+  if (toolId === 'ai-request-room') {
+    const reqs = getMergedAiRequests(rep);
+    html += `
+      <div class="card" style="border-color:#a855f7">
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">💬 AI要望部屋（各AIからのKY-Suite機能追加・改善相談ボード）</h3>
+          <button id="btnCopyAiReqRule" class="btn btn-sm btn-secondary">📋 AI向け投稿ルールをコピー</button>
+        </div>
+        <p class="muted" style="margin-top:0">Codex・Antigravity・Claude・Gemini が開発中に「KY-Suiteにこれが欲しい」「ここを直して欲しい」と思った要望を集める相談部屋です。CLI 1行でAIから自動投稿でき、スマホからも採用・実装指示ができます。</p>
+        <details style="margin-bottom:12px">
+          <summary class="btn btn-primary btn-sm" style="display:inline-block;list-style:none">＋ 要望・相談を投稿する</summary>
+          <form id="aiReqForm" style="margin-top:10px">
+            <div class="form-grid">
+              <select id="reqAiName">
+                <option value="ユーザー">ユーザー</option>
+                <option value="Codex">Codex</option>
+                <option value="Antigravity">Antigravity</option>
+                <option value="Claude">Claude</option>
+                <option value="Gemini">Gemini</option>
+              </select>
+              <select id="reqType">
+                <option value="feature">機能追加 (feature)</option>
+                <option value="improvement">既存改善 (improvement)</option>
+                <option value="token">トークン節約 (token)</option>
+                <option value="bug">バグ・誤検知報告 (bug)</option>
+              </select>
+              <select id="reqPriority">
+                <option value="high">優先度: 高</option>
+                <option value="medium" selected>優先度: 中</option>
+                <option value="low">優先度: 低</option>
+              </select>
+            </div>
+            <div class="field"><input type="text" id="reqTitle" placeholder="要望タイトル (例: ビルド時間を自動記録してほしい)" required></div>
+            <div class="field"><textarea id="reqBody" rows="3" placeholder="なぜ欲しいか・どんな機能だと嬉しいか"></textarea></div>
+            <button type="submit" class="btn btn-primary btn-sm">📤 要望部屋に投稿</button>
+          </form>
+        </details>
+
+        <div class="issue-list">
+          ${reqs.length ? reqs.map(r => {
+            const sevClass = r.status === 'done' ? 'info' : r.status === 'adopted' ? 'warn' : r.priority === 'high' ? 'error' : 'info';
+            const stLabel = r.status === 'done' ? '✅ 実装済' : r.status === 'adopted' ? '⭐ 採用' : '🆕 相談中';
+            return `
+              <div class="issue-item ${sevClass}">
+                <div class="row space-between" style="gap:6px">
+                  <div class="issue-meta">
+                    <strong>${stLabel}</strong> · <span style="color:#c084fc;font-weight:700">🤖 ${esc(r.aiName)}</span> · <code>${esc(r.type)}</code> · 優先:${esc(r.priority)} · 👍 ${r.votes || 0}
+                  </div>
+                  <span class="muted" style="font-size:11px">${esc((r.createdAt || '').slice(0, 10))}</span>
+                </div>
+                <div class="issue-msg" style="margin-top:4px">${esc(r.title)}</div>
+                ${r.body ? `<div class="muted" style="font-size:12px;margin-top:4px">${esc(r.body)}</div>` : ''}
+                <div class="row" style="margin-top:8px;gap:6px">
+                  <button class="btn btn-sm btn-ghost" data-req-act="vote" data-req-id="${esc(r.id)}">👍 +1</button>
+                  <button class="btn btn-sm btn-ghost" data-req-act="adopt" data-req-id="${esc(r.id)}">⭐ 採用</button>
+                  <button class="btn btn-sm btn-ghost" data-req-act="done" data-req-id="${esc(r.id)}">✅ 実装済</button>
+                  <button class="btn btn-sm btn-secondary" data-req-to-ai="${esc(r.id)}" data-req-ai="${esc(r.aiName)}" data-req-title="${esc(r.title)}" data-req-body="${esc(r.body || '')}">🤖 この要望をAIへ実装指示</button>
+                </div>
+              </div>
+            `;
+          }).join('') : '<p class="muted">まだ要望はありません。</p>'}
+        </div>
+      </div>
+    `;
+  }
 
   if (toolId === 'project-indexer') {
     const impacts = rep?.details?.recentImpacts || [];
@@ -1891,6 +1975,89 @@ function bindToolEvents(toolId) {
     };
   }
 
+  if (toolId === 'ai-request-room') {
+    if ($('#btnCopyAiReqRule')) {
+      $('#btnCopyAiReqRule').onclick = async () => {
+        const txt = '開発中に「KY-Suite にこんな機能が欲しい」「この検知を改善してほしい」と気づいた場合は、次のコマンドでAI要望部屋へ投稿してください:\nnode E:\\Unity\\KY-Suite\\ky.mjs request add --ai "あなたのAI名" --type feature --priority high --title "要望タイトル" --body "詳細と理由"';
+        await navigator.clipboard.writeText(txt);
+        setStatus('AI向け要望部屋投稿ルールをコピーしました', false);
+      };
+    }
+    if ($('#aiReqForm')) {
+      $('#aiReqForm').onsubmit = async e => {
+        e.preventDefault();
+        const payload = {
+          aiName: $('#reqAiName').value,
+          type: $('#reqType').value,
+          priority: $('#reqPriority').value,
+          title: $('#reqTitle').value.trim(),
+          body: $('#reqBody').value.trim(),
+          project: state.registry.activeProjectId || 'All',
+        };
+        if (state.staticMode) {
+          const ov = loadLocalAiReqOverlay();
+          ov.added.unshift({
+            id: 'req-local-' + Date.now(),
+            status: 'open',
+            votes: 1,
+            createdAt: new Date().toISOString(),
+            ...payload,
+          });
+          saveLocalAiReqOverlay(ov);
+          setStatus('スマホ端末内の要望部屋に投稿しました', false);
+          renderMain();
+        } else {
+          setStatus('要望部屋へ投稿中…', true);
+          await api('./api/ai-requests/add', { method: 'POST', body: JSON.stringify(payload) });
+          await refreshAll();
+        }
+      };
+    }
+    document.querySelectorAll('[data-req-act]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.dataset.reqId;
+        const act = btn.dataset.reqAct;
+        const patch = act === 'vote' ? { voteDelta: 1 } : act === 'adopt' ? { status: 'adopted' } : { status: 'done' };
+        if (state.staticMode || String(id).startsWith('req-local-')) {
+          const ov = loadLocalAiReqOverlay();
+          const localItem = ov.added.find(x => x.id === id);
+          if (localItem) {
+            if (patch.voteDelta) localItem.votes = (localItem.votes || 0) + 1;
+            if (patch.status) localItem.status = patch.status;
+          } else {
+            const cur = ov.patches[id] || {};
+            if (patch.voteDelta) cur.votes = (cur.votes || 1) + 1;
+            if (patch.status) cur.status = patch.status;
+            ov.patches[id] = cur;
+          }
+          saveLocalAiReqOverlay(ov);
+          setStatus('要望ステータスを更新しました', false);
+          renderMain();
+        } else {
+          await api('./api/ai-requests/update', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, id, ...patch }) });
+          await refreshAll();
+        }
+      };
+    });
+    document.querySelectorAll('[data-req-to-ai]').forEach(btn => {
+      btn.onclick = () => {
+        const key = `KY AI Request Room|warn|KY-Suite|0|${btn.dataset.reqId}`;
+        state.selectedIssues.set(key, {
+          toolName: `KY AI Request Room (${btn.dataset.reqAi}からの要望)`,
+          severity: 'warn',
+          file: 'E:\\Unity\\KY-Suite',
+          line: '',
+          message: btn.dataset.reqTitle,
+          suggestion: btn.dataset.reqBody || 'この要望を KY-Suite へローカル・無料で実装してください。',
+          snippet: '',
+        });
+        updateSelectedIssueBadge();
+        $('#pbOutputText').value = buildAiFixPromptText();
+        $('#promptBuilderModal').showModal();
+      };
+    });
+  }
+
   if (toolId === 'project-indexer' && $('#btnCopyProjectIndex')) {
     $('#btnCopyProjectIndex').onclick = async () => {
       const rep = getReport('project-indexer');
@@ -2577,7 +2744,7 @@ $('#btnRunAll').onclick = async () => {
     setStatus('スマホ一括検証完了（実機FPS + 500戦シミュ + 図書館再集計）', false);
     return;
   }
-  setStatus('全19ツールを一括実行中…', true);
+  setStatus('全20ツールを一括実行中…', true);
   try {
     await api('./api/run', { method: 'POST', body: JSON.stringify({ toolId: 'all', project: state.registry.activeProjectId }) });
     await refreshAll();
