@@ -166,10 +166,10 @@ async function checkRemoteUpdate(manual = false) {
       if ($('#updateBannerText')) {
         $('#updateBannerText').textContent = `🆕 新しいバージョンが公開されています（更新: ${fmtShortDate(remoteAt)}）`;
       }
-      if (banner) banner.hidden = false;
+      if (banner) banner.style.display = 'flex';
       if (manual) setStatus(`🆕 更新あり (${fmtShortDate(remoteAt)})`, false);
     } else {
-      if (banner) banner.hidden = true;
+      if (banner) banner.style.display = 'none';
       if (manual) setStatus(`✅ 最新版です (最終更新: ${fmtShortDate(state.loadedExportedAt)})`, false);
     }
   } catch {
@@ -205,7 +205,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   $('#modePill').textContent = isEncrypted ? `🔐 v5.3 (${stamp || 'AES-256'})` : `静的 v5.3 (${stamp})`;
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
-  if ($('#updateBanner')) $('#updateBanner').hidden = true;
+  if ($('#updateBanner')) $('#updateBanner').style.display = 'none';
   renderSidebar();
   renderMain();
   setStatus(`✅ 最新 (更新: ${stamp || '-'})`, false);
