@@ -174,6 +174,29 @@ function getReport(toolId) {
   return state.data?.suite?.reports?.find(r => r.toolId === toolId) || null;
 }
 
+function loadLocalLibOverlay() {
+  try {
+    return JSON.parse(localStorage.getItem('ky_tech_library_local_v1') || '{"articles":[],"notes":[],"evals":{}}');
+  } catch {
+    return { articles: [], notes: [], evals: {} };
+  }
+}
+
+function saveLocalLibOverlay(overlay) {
+  localStorage.setItem('ky_tech_library_local_v1', JSON.stringify(overlay));
+}
+
+function getMergedLibraryData(rep) {
+  const overlay = loadLocalLibOverlay();
+  const baseArticles = (rep?.details?.articles || []).map(a => {
+    const ov = overlay.evals[String(a.id)] || {};
+    return { ...a, ...ov };
+  });
+  const mergedArticles = [...overlay.articles, ...baseArticles];
+  const mergedNotes = [...overlay.notes, ...(rep?.details?.notes || [])];
+  return { articles: mergedArticles, notes: mergedNotes };
+}
+
 function renderSidebar() {
   const select = $('#projectSelect');
   select.innerHTML = state.registry.projects
@@ -334,44 +357,106 @@ function renderToolView(toolId) {
   `;
 
   if (toolId === 'tech-library') {
-    const articles = rep?.details?.articles || [];
-    const notes = rep?.details?.notes || [];
+    const { articles, notes } = getMergedLibraryData(rep);
     html += `
       <div class="card">
-        <h3 style="margin-top:0">📚 AI技術図書館 — オフライン検索・閲覧（ローカルSQLite連携）</h3>
-        <p class="muted">デスクトップ版 KY Tech Library のローカルSQLiteデータをそのまま統合しています。スマホPWAでもオフライン検索・閲覧できます。</p>
-        <div class="field">
-          <input type="text" id="libSearchInput" placeholder="記事タイトル・概要・情報源で絞り込み検索...">
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">📚 AI技術図書館（スマホ＆PC両対応・オフライン完結）</h3>
+          <button id="btnExportLibJson" class="btn btn-sm btn-secondary">💾 JSON書出</button>
         </div>
+        <p class="muted" style="margin-top:0">${state.staticMode ? 'スマホ単体モード：追加した記事・評価・検証ノートは端末内に永続保存されます。' : 'PCライブモード：変更はローカル SQLite (KYTechLibrary) へ直接保存されます。'}</p>
+
+        <details style="margin-bottom:12px">
+          <summary class="btn btn-primary btn-sm" style="display:inline-block;list-style:none">＋ 記事URLを手動登録</summary>
+          <form id="libAddArticleForm" style="margin-top:10px">
+            <div class="form-grid">
+              <input type="text" id="libUrl" placeholder="記事URL (https://...)" required>
+              <input type="text" id="libTitle" placeholder="タイトル" required>
+              <select id="libCategory">
+                <option value="最新AI情報">最新AI情報</option>
+                <option value="AIモデル">AIモデル</option>
+                <option value="コーディングエージェント">コーディングエージェント</option>
+                <option value="MCP">MCP</option>
+                <option value="Unity">Unity</option>
+                <option value="ゲーム開発">ゲーム開発</option>
+                <option value="3Dモデリング">3Dモデリング</option>
+                <option value="アニメーション">アニメーション</option>
+                <option value="プログラミング">プログラミング</option>
+                <option value="その他">その他</option>
+              </select>
+            </div>
+            <div class="field"><textarea id="libSummary" rows="2" placeholder="概要・メモ"></textarea></div>
+            <button type="submit" class="btn btn-primary btn-sm">図書館に保存</button>
+          </form>
+        </details>
+
+        <div class="row" style="margin-bottom:10px">
+          <input type="text" id="libSearchInput" placeholder="タイトル・概要・情報源で検索..." style="flex:1;min-width:180px">
+          <select id="libFilterSelect">
+            <option value="all">すべて (${articles.length})</option>
+            <option value="fav">⭐ お気に入り</option>
+            <option value="later">🔖 後で読む</option>
+            <option value="high">🏆 高評価(★4+)</option>
+            <option value="adopt">🚀 導入候補</option>
+          </select>
+        </div>
+
         <div id="libArticleList" class="issue-list">
           ${articles.length ? articles.map(a => `
-            <div class="issue-item" data-lib-text="${esc((a.title + ' ' + a.summary + ' ' + a.source_name).toLowerCase())}">
-              <div class="issue-meta">${esc(a.source_name)} · ${esc((a.published_at || '').slice(0, 10))} · ★${a.rating || 0}${a.is_favorite ? ' ⭐' : ''}</div>
+            <div class="issue-item"
+                 data-lib-text="${esc((a.title + ' ' + (a.summary || '') + ' ' + (a.source_name || '')).toLowerCase())}"
+                 data-lib-fav="${a.is_favorite ? '1' : '0'}"
+                 data-lib-later="${a.is_read_later ? '1' : '0'}"
+                 data-lib-rate="${a.rating || 0}"
+                 data-lib-adopt="${a.is_adoption_candidate ? '1' : '0'}">
+              <div class="issue-meta">${esc(a.source_name || '手動登録')} · ${esc((a.published_at || '').slice(0, 10))} · ★${a.rating || 0}${a.is_favorite ? ' ⭐' : ''}${a.is_read_later ? ' 🔖' : ''}${a.is_adoption_candidate ? ' 🚀' : ''}</div>
               <div class="issue-msg"><a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:none">${esc(a.title)}</a></div>
               ${a.summary ? `<div class="muted" style="font-size:12px;margin-top:4px">${esc(a.summary)}</div>` : ''}
+              <div class="row" style="margin-top:8px;gap:6px">
+                <button class="btn btn-sm btn-ghost" data-lib-act="fav" data-id="${esc(a.id)}" data-val="${a.is_favorite ? '0' : '1'}">${a.is_favorite ? '★解除' : '⭐お気に入り'}</button>
+                <button class="btn btn-sm btn-ghost" data-lib-act="later" data-id="${esc(a.id)}" data-val="${a.is_read_later ? '0' : '1'}">${a.is_read_later ? '🔖済' : '🔖後で'}</button>
+                <button class="btn btn-sm btn-ghost" data-lib-act="adopt" data-id="${esc(a.id)}" data-val="${a.is_adoption_candidate ? '0' : '1'}">${a.is_adoption_candidate ? '🚀候補済' : '🚀導入候補'}</button>
+                <button class="btn btn-sm btn-ghost" data-lib-act="rate5" data-id="${esc(a.id)}" data-val="5">★5</button>
+              </div>
             </div>
-          `).join('') : '<p class="muted">まだ記事がありません。PCの KYTechLibrary.exe で「RSS収集」または「URL手動登録」を実行すると自動でここへ同期されます。</p>'}
+          `).join('') : '<p class="muted">まだ記事がありません。上の「＋ 記事URLを手動登録」またはPC版「RSS収集」で記事を追加できます。</p>'}
         </div>
       </div>
-      ${notes.length ? `
+
       <div class="card">
-        <h3 style="margin-top:0">🧪 技術検証ノート (${notes.length}件)</h3>
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">🧪 技術検証ノート (${notes.length}件)</h3>
+        </div>
+        <details style="margin-bottom:10px">
+          <summary class="btn btn-secondary btn-sm" style="display:inline-block;list-style:none">＋ 検証ノートを記録</summary>
+          <form id="libAddNoteForm" style="margin-top:10px">
+            <div class="form-grid">
+              <input type="text" id="noteTech" placeholder="検証した技術名" required>
+              <input type="text" id="noteEnv" placeholder="環境 (例: Unity 6 / iPhone)" value="Mobile / PC">
+              <input type="number" id="noteRate" placeholder="評価(1-5)" value="4" min="1" max="5">
+            </div>
+            <div class="field"><input type="text" id="notePurpose" placeholder="検証目的"></div>
+            <div class="field"><textarea id="noteRes" rows="2" placeholder="結果・解決策・再利用時の注意点"></textarea></div>
+            <button type="submit" class="btn btn-primary btn-sm">ノートを保存</button>
+          </form>
+        </details>
+        ${notes.length ? `
         <div class="table-scroll">
         <table>
-          <thead><tr><th>技術名</th><th>環境 / Ver</th><th>目的 / 解決策</th><th>評価</th></tr></thead>
+          <thead><tr><th>技術名</th><th>環境</th><th>目的 / 解決策</th><th>評価</th></tr></thead>
           <tbody>
             ${notes.map(n => `
               <tr>
                 <td><strong>${esc(n.technology_name)}</strong></td>
-                <td>${esc(n.environment)}<div class="muted" style="font-size:11px">${esc(n.version_used)}</div></td>
+                <td>${esc(n.environment)}</td>
                 <td>${esc(n.purpose)}<div class="muted" style="font-size:12px">${esc(n.resolution)}</div></td>
                 <td>★${n.rating}</td>
               </tr>
             `).join('')}
           </tbody>
         </table>
-        </div>
-      </div>` : ''}
+        </div>` : '<p class="muted">まだ技術検証ノートはありません。</p>'}
+      </div>
     `;
   }
 
@@ -763,13 +848,115 @@ function bindToolEvents(toolId) {
     };
   }
 
-  if (toolId === 'tech-library' && $('#libSearchInput')) {
-    $('#libSearchInput').oninput = e => {
-      const q = e.target.value.trim().toLowerCase();
+  if (toolId === 'tech-library') {
+    const applyLibFilter = () => {
+      const q = ($('#libSearchInput')?.value || '').trim().toLowerCase();
+      const flt = $('#libFilterSelect')?.value || 'all';
       document.querySelectorAll('#libArticleList [data-lib-text]').forEach(el => {
-        el.style.display = !q || el.dataset.libText.includes(q) ? '' : 'none';
+        const textOk = !q || el.dataset.libText.includes(q);
+        const fltOk = flt === 'all'
+          || (flt === 'fav' && el.dataset.libFav === '1')
+          || (flt === 'later' && el.dataset.libLater === '1')
+          || (flt === 'high' && Number(el.dataset.libRate) >= 4)
+          || (flt === 'adopt' && el.dataset.libAdopt === '1');
+        el.style.display = textOk && fltOk ? '' : 'none';
       });
     };
+    if ($('#libSearchInput')) $('#libSearchInput').oninput = applyLibFilter;
+    if ($('#libFilterSelect')) $('#libFilterSelect').onchange = applyLibFilter;
+
+    if ($('#libAddArticleForm')) {
+      $('#libAddArticleForm').onsubmit = async e => {
+        e.preventDefault();
+        const payload = {
+          url: $('#libUrl').value.trim(),
+          title: $('#libTitle').value.trim(),
+          category: $('#libCategory').value,
+          summary: $('#libSummary').value.trim(),
+        };
+        if (state.staticMode) {
+          const ov = loadLocalLibOverlay();
+          ov.articles.unshift({
+            id: 'local-' + Date.now(),
+            source_name: 'スマホ手動登録',
+            published_at: new Date().toISOString(),
+            rating: 0,
+            is_favorite: 0,
+            is_read_later: 0,
+            is_adoption_candidate: 0,
+            ...payload,
+          });
+          saveLocalLibOverlay(ov);
+          setStatus('スマホ端末内に記事を保存しました', false);
+          renderMain();
+        } else {
+          setStatus('SQLiteへ記事を登録中…', true);
+          await api('./api/library/add-article', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, ...payload }) });
+          await refreshAll();
+        }
+      };
+    }
+
+    if ($('#libAddNoteForm')) {
+      $('#libAddNoteForm').onsubmit = async e => {
+        e.preventDefault();
+        const payload = {
+          technology_name: $('#noteTech').value.trim(),
+          environment: $('#noteEnv').value.trim(),
+          purpose: $('#notePurpose').value.trim(),
+          resolution: $('#noteRes').value.trim(),
+          rating: Number($('#noteRate').value || 4),
+        };
+        if (state.staticMode) {
+          const ov = loadLocalLibOverlay();
+          ov.notes.unshift({ id: 'lnote-' + Date.now(), verified_at: new Date().toISOString(), ...payload });
+          saveLocalLibOverlay(ov);
+          setStatus('スマホ端末内に検証ノートを保存しました', false);
+          renderMain();
+        } else {
+          setStatus('SQLiteへ検証ノートを保存中…', true);
+          await api('./api/library/add-note', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, ...payload }) });
+          await refreshAll();
+        }
+      };
+    }
+
+    document.querySelectorAll('[data-lib-act]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.dataset.id;
+        const act = btn.dataset.libAct;
+        const val = btn.dataset.val;
+        const patch = act === 'fav' ? { is_favorite: val === '1' ? 1 : 0 }
+          : act === 'later' ? { is_read_later: val === '1' ? 1 : 0 }
+          : act === 'adopt' ? { is_adoption_candidate: val === '1' ? 1 : 0 }
+          : { rating: Number(val) };
+
+        if (state.staticMode || String(id).startsWith('local-')) {
+          const ov = loadLocalLibOverlay();
+          const localArt = ov.articles.find(a => String(a.id) === String(id));
+          if (localArt) Object.assign(localArt, patch);
+          else ov.evals[String(id)] = { ...(ov.evals[String(id)] || {}), ...patch };
+          saveLocalLibOverlay(ov);
+          setStatus('評価を保存しました', false);
+          renderMain();
+        } else {
+          await api('./api/library/eval', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, articleId: Number(id), ...patch }) });
+          await refreshAll();
+        }
+      };
+    });
+
+    if ($('#btnExportLibJson')) {
+      $('#btnExportLibJson').onclick = () => {
+        const rep = getReport('tech-library');
+        const merged = getMergedLibraryData(rep);
+        const blob = new Blob([JSON.stringify(merged, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `ky-tech-library-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+      };
+    }
   }
 
   if (toolId === 'visual-validator') {
