@@ -185,6 +185,32 @@ async function checkRemoteUpdate(manual = false) {
   }
 }
 
+async function reloadStaticDataInPlace() {
+  if (!state.staticMode) {
+    await refreshAll();
+    return true;
+  }
+  setStatus('最新データをネットワークから直接取得中…', true);
+  try {
+    const metaRes = await fetch(`./vault-meta.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!metaRes.ok) throw new Error('サーバーに接続できません（オフライン）');
+    const meta = await metaRes.json();
+    const savedKey = await readSavedVaultKey();
+    if (!savedKey) {
+      await applyPwaUpdateNow();
+      return true;
+    }
+    const bundle = await decryptWithAesKey(savedKey, meta);
+    applyStaticBundle(bundle, true);
+    const reqCount = getMergedAiRequests(getReport('ai-request-room')).length;
+    setStatus(`✅ 最新データを再読み込みしました（要望 ${reqCount}件 / 更新: ${fmtShortDate(meta.exportedAt)}）`, false);
+    return true;
+  } catch (err) {
+    setStatus(`再読み込み失敗: ${err.message}`, false);
+    return false;
+  }
+}
+
 async function applyPwaUpdateNow() {
   setStatus('古いキャッシュを破棄して最新版へ同期中…', true);
   try {
@@ -210,7 +236,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
   const stamp = fmtShortDate(state.loadedExportedAt);
-  $('#modePill').textContent = isEncrypted ? `🔐 v6.1 (${stamp || 'AES-256'})` : `静的 v6.1 (${stamp})`;
+  $('#modePill').textContent = isEncrypted ? `🔐 v6.2 (${stamp || 'AES-256'})` : `静的 v6.2 (${stamp})`;
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   if ($('#updateBanner')) $('#updateBanner').style.display = 'none';
@@ -1074,7 +1100,10 @@ function renderToolView(toolId) {
       <div class="card" style="border-color:#a855f7">
         <div class="row space-between" style="margin-bottom:8px">
           <h3 style="margin:0">💬 AI要望部屋（各AIからのKY-Suite機能追加・改善相談ボード）</h3>
-          <button id="btnCopyAiReqRule" class="btn btn-sm btn-secondary">📋 AI向け投稿ルールをコピー</button>
+          <div class="row" style="gap:6px">
+            <button id="btnReloadAiReqs" class="btn btn-sm btn-primary">🔄 最新リクエストを再読み込み</button>
+            <button id="btnCopyAiReqRule" class="btn btn-sm btn-secondary">📋 AI向け投稿ルールをコピー</button>
+          </div>
         </div>
         <p class="muted" style="margin-top:0">Codex・Antigravity・Claude・Gemini が開発中に「KY-Suiteにこれが欲しい」「ここを直して欲しい」と思った要望を集める相談部屋です。CLI 1行でAIから自動投稿でき、スマホからも採用・実装指示ができます。</p>
         <details style="margin-bottom:12px">
@@ -2027,6 +2056,11 @@ function bindToolEvents(toolId) {
   }
 
   if (toolId === 'ai-request-room') {
+    if ($('#btnReloadAiReqs')) {
+      $('#btnReloadAiReqs').onclick = async () => {
+        await reloadStaticDataInPlace();
+      };
+    }
     if ($('#btnCopyAiReqRule')) {
       $('#btnCopyAiReqRule').onclick = async () => {
         const txt = '開発中に「KY-Suite にこんな機能が欲しい」「この検知を改善してほしい」と気づいた場合は、次のコマンドでAI要望部屋へ投稿してください:\nnode E:\\Unity\\KY-Suite\\ky.mjs request add --ai "あなたのAI名" --type feature --priority high --title "要望タイトル" --body "詳細と理由"';
@@ -2705,7 +2739,10 @@ function renderMain() {
 }
 
 // === Mobile & Global Controls ===
-if ($('#btnCheckUpdate')) $('#btnCheckUpdate').onclick = () => checkRemoteUpdate(true);
+if ($('#btnCheckUpdate')) $('#btnCheckUpdate').onclick = async () => {
+  if (state.staticMode) await reloadStaticDataInPlace();
+  else await refreshAll();
+};
 if ($('#btnApplyUpdate')) $('#btnApplyUpdate').onclick = applyPwaUpdateNow;
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.staticMode) checkRemoteUpdate(false);
