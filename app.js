@@ -236,7 +236,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
   const stamp = fmtShortDate(state.loadedExportedAt);
-  $('#modePill').textContent = isEncrypted ? `🔐 v7.1 (${stamp || 'AES-256'})` : `静的 v7.1 (${stamp})`;
+  $('#modePill').textContent = isEncrypted ? `🔐 v8.0 (${stamp || 'AES-256'})` : `静的 v8.0 (${stamp})`;
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   if ($('#updateBanner')) $('#updateBanner').style.display = 'none';
@@ -960,6 +960,29 @@ function renderIssues(issues = [], toolName = '') {
   }).join('')}</div>`;
 }
 
+function loadLocalUserInboxOverlay() {
+  try { return JSON.parse(localStorage.getItem('ky_user_inbox_v1') || '{"patches":{}}'); } catch { return { patches: {} }; }
+}
+function saveLocalUserInboxOverlay(ov) {
+  localStorage.setItem('ky_user_inbox_v1', JSON.stringify(ov));
+}
+function getMergedUserInbox(rep) {
+  const ov = loadLocalUserInboxOverlay();
+  return (rep?.details?.messages || []).map(m => {
+    const p = ov.patches[m.id];
+    if (!p) return m;
+    const isDone = m.status === 'done' || p.status === 'done';
+    return { ...m, ...p, status: isDone ? 'done' : m.status, userReply: p.userReply || m.userReply || '' };
+  });
+}
+
+function loadLocalManualChecks() {
+  try { return JSON.parse(localStorage.getItem('ky_manual_release_checks_v1') || '{}'); } catch { return {}; }
+}
+function saveLocalManualChecks(map) {
+  localStorage.setItem('ky_manual_release_checks_v1', JSON.stringify(map));
+}
+
 function renderOverview() {
   const { project, suite, tools, aiSummaryMd } = state.data;
   $('#viewTitle').textContent = `総合ダッシュボード — ${project.name}`;
@@ -996,7 +1019,24 @@ function renderOverview() {
     `;
   }
 
+  const inboxMsgs = getMergedUserInbox(getReport('user-inbox'));
+  const pendingInbox = inboxMsgs.filter(m => m.status !== 'done');
+  const inboxBannerHtml = pendingInbox.length ? `
+    <div class="card" style="border-color:#ec4899;background:rgba(236,72,153,0.08)">
+      <div class="row space-between" style="margin-bottom:6px">
+        <h3 style="margin:0">📬 AIからの連絡・お願い（未対応 ${pendingInbox.length}件）</h3>
+        <button class="btn btn-sm btn-primary" data-open-tool="user-inbox">連絡箱を開く</button>
+      </div>
+      ${pendingInbox.slice(0, 3).map(m => `
+        <div class="muted" style="font-size:13px;margin-top:4px">
+          <strong style="color:#f472b6">[${esc(m.aiName)}]</strong> ${esc(m.title)} ${m.action ? `→ <strong>${esc(m.action)}</strong>` : ''}
+        </div>
+      `).join('')}
+    </div>
+  ` : '';
+
   let html = `
+    ${inboxBannerHtml}
     <div class="card hero">
       <div class="row">
         <div class="score-circle grade-${esc(grade)}">
@@ -1005,7 +1045,7 @@ function renderOverview() {
         </div>
         <div>
           <h3 style="margin:0 0 6px">プロジェクト統合品質スコア</h3>
-          <p class="muted" style="margin:0">${suite ? `最終実行: ${new Date(suite.timestamp).toLocaleString('ja-JP')}` : '「全19ツール一括検証」を押して計測してください。'}</p>
+          <p class="muted" style="margin:0">${suite ? `最終実行: ${new Date(suite.timestamp).toLocaleString('ja-JP')}` : '「全22ツール一括検証」を押して計測してください。'}</p>
         </div>
       </div>
       <div class="row">
@@ -1157,15 +1197,64 @@ function renderToolView(toolId) {
     `;
   }
 
+  if (toolId === 'user-inbox') {
+    const msgs = getMergedUserInbox(rep);
+    const pending = msgs.filter(m => m.status !== 'done').length;
+    html += `
+      <div class="card" style="border-color:#ec4899">
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">📬 ユーザー連絡箱（AI → あなたへの確認・お願い）</h3>
+          <div class="row" style="gap:6px">
+            <button id="btnReloadUserInbox" class="btn btn-sm btn-primary">🔄 最新連絡を再読み込み</button>
+            <button id="btnCopyUserInboxRule" class="btn btn-sm btn-secondary">📋 AI向け連絡コマンドをコピー</button>
+          </div>
+        </div>
+        <p class="muted" style="margin-top:0">AIが開発中に「実機で確認してほしい」「仕様を選んでほしい」「パスワードを入れてほしい」など用事がある時にここへ通知します（未対応: <strong>${pending}件</strong>）。</p>
+        <div class="issue-list">
+          ${msgs.length ? msgs.map(m => {
+            const isDone = m.status === 'done';
+            const badge = isDone
+              ? '<span style="background:#15803d;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">✅ 確認済</span>'
+              : '<span style="background:#db2777;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">📬 要確認</span>';
+            return `
+              <div class="issue-item ${isDone ? 'info' : 'warn'}" style="${isDone ? 'opacity:0.78' : 'border-color:#ec4899'}">
+                <div class="row space-between">
+                  <div class="issue-meta">${badge} · <strong style="color:#f472b6">🤖 ${esc(m.aiName)}</strong> · 優先:${esc(m.priority)}</div>
+                  <span class="muted" style="font-size:11px">${esc((m.createdAt || '').slice(0, 10))}</span>
+                </div>
+                <div class="issue-msg" style="margin-top:6px">${esc(m.title)}</div>
+                ${m.action ? `<div class="issue-sug" style="margin-top:4px">👉 お願い: <strong>${esc(m.action)}</strong></div>` : ''}
+                ${m.body ? `<div class="muted" style="font-size:12px;margin-top:4px">${esc(m.body)}</div>` : ''}
+                ${m.userReply ? `<div class="issue-sug" style="margin-top:6px">💬 あなたの返信: ${esc(m.userReply)}</div>` : ''}
+                ${isDone ? '' : `
+                  <div class="row" style="margin-top:8px;gap:6px">
+                    <button class="btn btn-sm btn-primary" data-inbox-done="${esc(m.id)}">✅ 確認・対応済にする</button>
+                    <button class="btn btn-sm btn-secondary" data-inbox-reply="${esc(m.id)}">💬 返信メモ付きで完了</button>
+                  </div>
+                `}
+              </div>
+            `;
+          }).join('') : '<p class="muted">現在、AIからの未確認連絡はありません。</p>'}
+        </div>
+      </div>
+    `;
+  }
+
   if (toolId === 'release-readiness') {
-    const checks = rep?.details?.checks || [];
+    const manualMap = loadLocalManualChecks();
+    const buildName = rep?.details?.buildName || '-';
+    const checks = (rep?.details?.checks || []).map(c => {
+      const mk = `${buildName}|${c.id}`;
+      const ov = manualMap[mk];
+      return ov ? { ...c, status: ov.status, evidence: `${ov.note || 'スマホ1タップ確認'} (${ov.device} / ${ov.at.slice(5, 16).replace('T', ' ')})` } : c;
+    });
     const passed = checks.filter(c => c.status === 'pass').length;
     const failed = checks.filter(c => c.status === 'fail').length;
     const unverified = checks.filter(c => c.status === 'unverified').length;
     html += `
       <div class="card" style="border-color:#22c55e">
-        <h3 style="margin-top:0">📋 公開前チェック一覧（ビルド: ${esc(rep?.details?.buildName || '-')}）</h3>
-        <p class="muted" style="margin-top:0">「合格」「失敗」「未実施」を厳密に分離します。未実施は合格にカウントせず、公開処理も自動では行いません。</p>
+        <h3 style="margin-top:0">📋 公開前チェック一覧（ビルド: ${esc(buildName)}）</h3>
+        <p class="muted" style="margin-top:0">「合格」「失敗」「未実施」を厳密に分離します。手動実機チェックはこの画面から1タップで合格・失敗を記録できます（自動公開は行いません）。</p>
         <div class="metrics-grid" style="margin-bottom:12px">
           <div class="metric-box"><div class="k">✅ 合格</div><div class="v" style="color:#4ade80">${passed} 件</div></div>
           <div class="metric-box"><div class="k">❌ 失敗</div><div class="v" style="color:#f87171">${failed} 件</div></div>
@@ -1173,7 +1262,7 @@ function renderToolView(toolId) {
         </div>
         <div class="table-scroll">
         <table>
-          <thead><tr><th>状態</th><th>検査項目</th><th>対象端末</th><th>種別</th><th>根拠（ログ / スクショ）</th></tr></thead>
+          <thead><tr><th>状態</th><th>検査項目</th><th>対象端末</th><th>種別</th><th>根拠 / 1タップ実機記録</th></tr></thead>
           <tbody>
             ${checks.map(c => {
               const badge = c.status === 'pass'
@@ -1181,13 +1270,16 @@ function renderToolView(toolId) {
                 : c.status === 'fail'
                   ? '<span style="background:#dc2626;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">❌ 失敗</span>'
                   : '<span style="background:#b45309;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">⬜ 未実施</span>';
+              const manualBtns = String(c.mode).includes('手動')
+                ? `<div class="row" style="gap:4px;margin-top:4px"><button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" data-manual-check="${esc(buildName)}|${esc(c.id)}" data-check-status="pass">✅ 実機合格</button><button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" data-manual-check="${esc(buildName)}|${esc(c.id)}" data-check-status="fail">❌ 失敗記録</button></div>`
+                : '';
               return `
                 <tr>
                   <td>${badge}</td>
                   <td><strong>${esc(c.name)}</strong></td>
                   <td>${esc(c.device)}</td>
                   <td><code>${esc(c.mode)}</code></td>
-                  <td style="font-size:12px">${esc(c.evidence)}</td>
+                  <td style="font-size:12px">${esc(c.evidence)}${manualBtns}</td>
                 </tr>
               `;
             }).join('')}
@@ -2188,6 +2280,66 @@ function bindToolEvents(toolId) {
         setStatus(`エラー: ${e.message}`, false);
       }
     };
+  }
+
+  if (toolId === 'user-inbox') {
+    if ($('#btnReloadUserInbox')) $('#btnReloadUserInbox').onclick = () => reloadStaticDataInPlace();
+    if ($('#btnCopyUserInboxRule')) {
+      $('#btnCopyUserInboxRule').onclick = async () => {
+        const txt = 'ユーザーへ確認・実機テスト・意思決定をお願いしたい時は次のコマンドでユーザー連絡箱へ送ってください:\nnode E:\\Unity\\KY-Suite\\ky.mjs notify-user add --ai "あなたのAI名" --priority high --title "用件" --action "お願いしたい操作" --body "詳細"';
+        await navigator.clipboard.writeText(txt);
+        setStatus('AI向けユーザー連絡箱コマンドをコピーしました', false);
+      };
+    }
+    document.querySelectorAll('[data-inbox-done]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.dataset.inboxDone;
+        if (state.staticMode) {
+          const ov = loadLocalUserInboxOverlay();
+          ov.patches[id] = { ...(ov.patches[id] || {}), status: 'done' };
+          saveLocalUserInboxOverlay(ov);
+          setStatus('✅ 確認・対応済にしました', false);
+          renderMain();
+        } else {
+          await api('./api/user-inbox/update', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, id, status: 'done' }) });
+          await refreshAll();
+        }
+      };
+    });
+    document.querySelectorAll('[data-inbox-reply]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.dataset.inboxReply;
+        const reply = prompt('AIへの返信メモを入力してください:', '');
+        if (reply === null) return;
+        if (state.staticMode) {
+          const ov = loadLocalUserInboxOverlay();
+          ov.patches[id] = { ...(ov.patches[id] || {}), status: 'done', userReply: reply };
+          saveLocalUserInboxOverlay(ov);
+          setStatus('💬 返信メモ付きで確認済にしました', false);
+          renderMain();
+        } else {
+          await api('./api/user-inbox/update', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, id, status: 'done', userReply: reply }) });
+          await refreshAll();
+        }
+      };
+    });
+  }
+
+  if (toolId === 'release-readiness') {
+    document.querySelectorAll('[data-manual-check]').forEach(btn => {
+      btn.onclick = () => {
+        const key = btn.dataset.manualCheck;
+        const status = btn.dataset.checkStatus;
+        const note = prompt(status === 'pass' ? '確認メモ（任意・空欄OK）:' : '失敗した状況メモを入力してください:', status === 'pass' ? '実機確認OK' : '');
+        if (note === null) return;
+        const map = loadLocalManualChecks();
+        const dev = /iPhone|iPad/i.test(navigator.userAgent) ? 'iPhone実機' : /Android/i.test(navigator.userAgent) ? 'Android実機' : 'PCブラウザ';
+        map[key] = { status, note, device: dev, at: new Date().toISOString() };
+        saveLocalManualChecks(map);
+        setStatus(status === 'pass' ? '✅ 実機合格を記録しました' : '❌ 失敗を記録しました', false);
+        renderMain();
+      };
+    });
   }
 
   if (toolId === 'ai-request-room') {
