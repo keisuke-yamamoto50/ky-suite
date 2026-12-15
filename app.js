@@ -2300,12 +2300,11 @@ function renderToolView(toolId) {
       </div>
 
       ${unregModels.length ? `
-      <div class="card" style="border-color:#ef4444;background:rgba(239,68,68,0.08)">
-        <h3 style="margin-top:0">⚠️ 単価未設定のモデルが記録されています（無料0円ではありません）</h3>
-        <p class="muted" style="margin-top:0">対象: <strong>${esc(unregModels.join(', '))}</strong> — 0円扱いせず「単価未設定」として分離しています。下から単価を登録すると即座に再計算されます。</p>
-        <form id="costSetPriceForm">
+      <details class="card" style="padding:10px 14px">
+        <summary style="cursor:pointer;font-size:12px;color:#fbbf24">ℹ️ 単価未設定モデルあり: ${esc(unregModels.join(', '))}（タップで単価設定を開く）</summary>
+        <form id="costSetPriceForm" style="margin-top:10px">
           <div class="form-grid">
-            <input type="text" id="cpModel" value="${esc(unregModels[0])}" placeholder="モデル名 (例: gpt-6.3-astra)" required>
+            <input type="text" id="cpModel" value="${esc(unregModels[0])}" placeholder="モデル名" required>
             <select id="cpProvider">
               <option value="OpenAI">OpenAI</option>
               <option value="Anthropic">Anthropic</option>
@@ -2318,7 +2317,7 @@ function renderToolView(toolId) {
           </div>
           <button type="submit" class="btn btn-primary btn-sm">💾 このモデルの単価を保存</button>
         </form>
-      </div>` : ''}
+      </details>` : ''}
 
       <div class="card" style="border-color:#38bdf8">
         <h3 style="margin-top:0">🔄 AI別の契約更新リセット＆今サイクル消費状況</h3>
