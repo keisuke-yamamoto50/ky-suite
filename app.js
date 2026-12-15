@@ -754,6 +754,100 @@ function getMergedLibraryData(rep) {
   return { articles: mergedArticles, notes: mergedNotes, categories: baseCats };
 }
 
+function getToolDisplayBadge(toolId, rep) {
+  if (toolId === 'user-inbox') {
+    const msgs = getMergedUserInbox(rep);
+    const pending = msgs.filter(m => m.status !== 'done').length;
+    return {
+      isBoard: true,
+      alert: pending > 0,
+      text: pending > 0 ? `🔴 ${pending}件` : '✅ 0件',
+      heroNum: pending > 0 ? `${pending}件` : '0件',
+      heroSub: pending > 0 ? '要確認あり' : '未確認なし',
+      style: pending > 0 ? 'background:#dc2626;color:#fff;font-weight:700' : 'background:#1e293b;color:#94a3b8',
+    };
+  }
+  if (toolId === 'ai-request-room') {
+    const reqs = getMergedAiRequests(rep);
+    const openOrAdopted = reqs.filter(r => r.status === 'open' || r.status === 'adopted').length;
+    const inProg = reqs.filter(r => r.status === 'in_progress').length;
+    if (openOrAdopted > 0) {
+      return { isBoard: true, alert: true, text: `🔴 ${openOrAdopted}件`, heroNum: `${openOrAdopted}件`, heroSub: '新着/採用あり', style: 'background:#dc2626;color:#fff;font-weight:700' };
+    }
+    if (inProg > 0) {
+      return { isBoard: true, alert: true, text: `🔧 ${inProg}件`, heroNum: `${inProg}件`, heroSub: '作業中', style: 'background:#d97706;color:#fff;font-weight:700' };
+    }
+    return { isBoard: true, alert: false, text: '✅ 0件', heroNum: `${reqs.length}件`, heroSub: 'すべて完了', style: 'background:#1e293b;color:#94a3b8' };
+  }
+  if (toolId === 'skill-factory') {
+    const skills = getMergedSkillFactory(rep);
+    const drafts = skills.filter(s => s.status === 'draft').length;
+    return {
+      isBoard: true,
+      alert: drafts > 0,
+      text: drafts > 0 ? `🔔 ${drafts}件` : '✅ 0件',
+      heroNum: `${drafts}件`,
+      heroSub: drafts > 0 ? '承認待ち下書き' : '審査待ちなし',
+      style: drafts > 0 ? 'background:#d97706;color:#fff;font-weight:700' : 'background:#1e293b;color:#94a3b8',
+    };
+  }
+  if (toolId === 'playtest-feedback') {
+    const items = getMergedPlaytestFeedback();
+    const openCnt = items.filter(i => i.status === 'open').length;
+    return {
+      isBoard: true,
+      alert: openCnt > 0,
+      text: openCnt > 0 ? `🔔 ${openCnt}件` : '✅ 0件',
+      heroNum: `${openCnt}件`,
+      heroSub: openCnt > 0 ? '未対応メモ' : '未対応なし',
+      style: openCnt > 0 ? 'background:#e11d48;color:#fff;font-weight:700' : 'background:#1e293b;color:#94a3b8',
+    };
+  }
+  if (toolId === 'context-manager') {
+    const entries = state.data?.contextStore?.entries || [];
+    const active = entries.filter(e => e.status === 'active').length;
+    return {
+      isBoard: true,
+      alert: false,
+      text: `📌 ${active}件`,
+      heroNum: `${active}件`,
+      heroSub: '共有中メモ',
+      style: 'background:#1e3a5f;color:#93c5fd',
+    };
+  }
+  if (toolId === 'tech-library') {
+    const total = rep?.metrics?.totalArticles ?? (rep?.details?.articles?.length || 0);
+    return {
+      isBoard: true,
+      alert: false,
+      text: `📚 ${total}件`,
+      heroNum: `${total}件`,
+      heroSub: '所蔵記事',
+      style: 'background:#1e3a5f;color:#93c5fd',
+    };
+  }
+  if (toolId === 'cost-tracker') {
+    const unreg = rep?.details?.unregisteredModels?.length || 0;
+    const fixed = rep?.metrics?.fixedMonthlyJpy ?? 0;
+    return {
+      isBoard: true,
+      alert: unreg > 0,
+      text: unreg > 0 ? `⚠️ 未設定${unreg}` : `¥${fixed.toLocaleString()}`,
+      heroNum: `¥${fixed.toLocaleString()}`,
+      heroSub: unreg > 0 ? `単価未設定 ${unreg}種` : '月額固定プラン',
+      style: unreg > 0 ? 'background:#d97706;color:#fff;font-weight:700' : 'background:#1e293b;color:#fde68a',
+    };
+  }
+  return {
+    isBoard: false,
+    alert: false,
+    text: rep ? `${rep.score} (${rep.grade})` : '未実行',
+    heroNum: rep ? String(rep.score) : '-',
+    heroSub: rep ? `Grade ${rep.grade}` : '未実行',
+    style: '',
+  };
+}
+
 function renderSidebar() {
   const select = $('#projectSelect');
   select.innerHTML = state.registry.projects
@@ -773,11 +867,12 @@ function renderSidebar() {
 
   for (const t of tools) {
     const rep = getReport(t.id);
-    const badge = rep ? `${rep.score} (${rep.grade})` : '未実行';
+    const b = getToolDisplayBadge(t.id, rep);
+    const cls = b.isBoard ? 'nav-badge' : `nav-badge ${rep ? `grade-${rep.grade}` : ''}`;
     html += `
       <button class="nav-item ${state.activeView === t.id ? 'active' : ''}" data-view="${esc(t.id)}">
         <span>${esc(t.name.replace('KY ', ''))}</span>
-        <span class="nav-badge ${rep ? `grade-${rep.grade}` : ''}">${esc(badge)}</span>
+        <span class="${cls}" ${b.style ? `style="${b.style}"` : ''}>${esc(b.text)}</span>
       </button>
     `;
   }
@@ -1058,16 +1153,18 @@ function renderOverview() {
     <div class="grid-cards">
       ${tools.map(t => {
         const rep = getReport(t.id);
+        const b = getToolDisplayBadge(t.id, rep);
         const stars = '★'.repeat(t.stars) + '☆'.repeat(5 - t.stars);
+        const badgeCls = b.isBoard ? 'nav-badge' : `nav-badge ${rep ? `grade-${rep.grade}` : ''}`;
         return `
-          <div class="card card-clickable" data-open-tool="${esc(t.id)}">
+          <div class="card card-clickable" data-open-tool="${esc(t.id)}" ${b.alert ? 'style="border-color:#ef4444"' : ''}>
             <div class="row space-between">
               <strong>${esc(t.name)}</strong>
-              <span class="nav-badge ${rep ? `grade-${rep.grade}` : ''}">${rep ? `${rep.score} (${rep.grade})` : '未実行'}</span>
+              <span class="${badgeCls}" ${b.style ? `style="${b.style}"` : ''}>${esc(b.text)}</span>
             </div>
             <div class="muted" style="font-size:11px;margin:4px 0 8px">${stars} · ${esc(t.subtitle)}</div>
             <div style="font-size:12px;min-height:36px">${rep ? esc(rep.summary) : 'タップして詳細表示'}</div>
-            ${rep ? `<div class="muted" style="font-size:11px;margin-top:8px">Error: ${rep.issueCounts.error} / Warn: ${rep.issueCounts.warn} / Info: ${rep.issueCounts.info}</div>` : ''}
+            ${(!b.isBoard && rep) ? `<div class="muted" style="font-size:11px;margin-top:8px">Error: ${rep.issueCounts.error} / Warn: ${rep.issueCounts.warn} / Info: ${rep.issueCounts.info}</div>` : ''}
           </div>
         `;
       }).join('')}
@@ -1233,12 +1330,13 @@ function renderToolView(toolId) {
   $('#viewTitle').textContent = toolMeta ? toolMeta.name : toolId;
   $('#viewSubtitle').textContent = toolMeta ? toolMeta.subtitle : '';
 
+  const heroBadge = getToolDisplayBadge(toolId, rep);
   let html = `
     <div class="card hero">
       <div class="row">
-        <div class="score-circle ${rep ? `grade-${rep.grade}` : ''}">
-          <span class="num">${rep ? rep.score : '-'}</span>
-          <span class="grade">${rep ? `Grade ${rep.grade}` : '未実行'}</span>
+        <div class="score-circle ${heroBadge.isBoard ? '' : (rep ? `grade-${rep.grade}` : '')}" ${heroBadge.isBoard && heroBadge.alert ? 'style="border-color:#ef4444;color:#f87171"' : ''}>
+          <span class="num" style="${heroBadge.isBoard ? 'font-size:18px' : ''}">${esc(heroBadge.heroNum)}</span>
+          <span class="grade">${esc(heroBadge.heroSub)}</span>
         </div>
         <div>
           <h3 style="margin:0 0 6px">${esc(rep ? rep.summary : 'このツールはまだ実行されていません')}</h3>
@@ -2182,23 +2280,45 @@ function renderToolView(toolId) {
     });
     const visibleProviders = ['OpenAI', 'Anthropic', 'Google', 'Local'].filter(p => !cfg.filterBySelected || activeProviders.size === 0 || activeProviders.has(p) || provStats[p].count > 0);
 
+    const unregModels = rep?.details?.unregisteredModels || [];
     html += `
       <div class="card" style="border-color:#f59e0b">
         <div class="row space-between" style="margin-bottom:8px">
-          <h3 style="margin:0">💴 今サイクルのAI開発コスト（日本円換算 / 1USD=${rate}円）</h3>
+          <h3 style="margin:0">💴 今サイクルのAI開発コスト（固定費と仮想API換算を分離 / 1USD=${rate}円）</h3>
           <div class="row" style="gap:6px">
             <button id="btnCopyCostRule" class="btn btn-sm btn-secondary">📋 AI向けコスト記録コマンドをコピー</button>
             <button class="btn btn-sm btn-ghost" data-cost-reset="all">🔄 全AIまとめてリセット</button>
           </div>
         </div>
         <div class="metrics-grid" style="margin-bottom:12px">
-          <div class="metric-box"><div class="k">契約プラン固定費 (月額)</div><div class="v">¥${fixedMonthlyJpy.toLocaleString()}</div></div>
-          <div class="metric-box"><div class="k">今サイクルAPI換算費</div><div class="v">¥${monthApiJpy.toLocaleString()} <span class="muted" style="font-size:11px">($${cycleApiUsd.toFixed(3)})</span></div></div>
-          <div class="metric-box"><div class="k">今サイクル合計目安</div><div class="v" style="color:#fbbf24">¥${totalMonthJpy.toLocaleString()}</div></div>
-          <div class="metric-box"><div class="k">API予算消化率 (予算¥${budgetJpy.toLocaleString()})</div><div class="v">${pct}%</div></div>
+          <div class="metric-box"><div class="k">月額固定プラン費（実費）</div><div class="v" style="color:#4ade80">¥${fixedMonthlyJpy.toLocaleString()}</div></div>
+          <div class="metric-box"><div class="k">今サイクル仮想API換算（参考値）</div><div class="v" style="color:#fbbf24">¥${monthApiJpy.toLocaleString()} <span class="muted" style="font-size:11px">($${cycleApiUsd.toFixed(3)})</span></div></div>
+          <div class="metric-box"><div class="k">単価未設定モデル</div><div class="v ${unregModels.length ? 'sev-warn' : ''}">${unregModels.length} 種</div></div>
+          <div class="metric-box"><div class="k">仮想API予算消化率 (予算¥${budgetJpy.toLocaleString()})</div><div class="v">${pct}%</div></div>
         </div>
         <div class="bar-wrap"><div class="bar-fill" style="width:${pct}%"></div></div>
       </div>
+
+      ${unregModels.length ? `
+      <div class="card" style="border-color:#ef4444;background:rgba(239,68,68,0.08)">
+        <h3 style="margin-top:0">⚠️ 単価未設定のモデルが記録されています（無料0円ではありません）</h3>
+        <p class="muted" style="margin-top:0">対象: <strong>${esc(unregModels.join(', '))}</strong> — 0円扱いせず「単価未設定」として分離しています。下から単価を登録すると即座に再計算されます。</p>
+        <form id="costSetPriceForm">
+          <div class="form-grid">
+            <input type="text" id="cpModel" value="${esc(unregModels[0])}" placeholder="モデル名 (例: gpt-6.3-astra)" required>
+            <select id="cpProvider">
+              <option value="OpenAI">OpenAI</option>
+              <option value="Anthropic">Anthropic</option>
+              <option value="Google">Google</option>
+              <option value="Local">Local</option>
+            </select>
+            <input type="number" step="0.01" id="cpIn" placeholder="通常入力 $/1M" value="2.0" min="0" required>
+            <input type="number" step="0.01" id="cpCachedIn" placeholder="キャッシュ入力 $/1M" value="0.25" min="0" required>
+            <input type="number" step="0.01" id="cpOut" placeholder="出力 $/1M" value="8.0" min="0" required>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">💾 このモデルの単価を保存</button>
+        </form>
+      </div>` : ''}
 
       <div class="card" style="border-color:#38bdf8">
         <h3 style="margin-top:0">🔄 AI別の契約更新リセット＆今サイクル消費状況</h3>
@@ -2251,19 +2371,20 @@ function renderToolView(toolId) {
         <h3 style="margin-top:0">📊 各AIモデルのトークン消費単価リスト（日本円目安 / ${filteredModels.length}モデル表示）</h3>
         <div class="table-scroll">
         <table>
-          <thead><tr><th>会社</th><th>モデル</th><th>入力 100万tokens</th><th>出力 100万tokens</th><th>標準1回作業目安 (入力5万/出力1万)</th><th>用途メモ</th></tr></thead>
+          <thead><tr><th>会社</th><th>モデル</th><th>通常入力 100万</th><th>キャッシュ入力 100万</th><th>出力 100万</th><th>用途メモ</th></tr></thead>
           <tbody>
             ${filteredModels.map(([k, v]) => {
               const inJpy = Math.round((v.inputPer1M || 0) * rate);
+              const cachedRate = v.cachedInputPer1M !== undefined ? v.cachedInputPer1M : (v.inputPer1M || 0);
+              const cachedJpy = Math.round(cachedRate * rate);
               const outJpy = Math.round((v.outputPer1M || 0) * rate);
-              const sampleJpy = (((v.inputPer1M || 0) * 0.05) + ((v.outputPer1M || 0) * 0.01)) * rate;
               return `
                 <tr>
                   <td><code>${esc(v.provider || 'Local')}</code></td>
                   <td><strong>${esc(v.label || k)}</strong><div class="muted" style="font-size:11px"><code>${esc(k)}</code></div></td>
                   <td>¥${inJpy.toLocaleString()} <span class="muted" style="font-size:11px">($${v.inputPer1M})</span></td>
+                  <td>¥${cachedJpy.toLocaleString()} <span class="muted" style="font-size:11px">($${cachedRate})</span></td>
                   <td>¥${outJpy.toLocaleString()} <span class="muted" style="font-size:11px">($${v.outputPer1M})</span></td>
-                  <td><strong>${sampleJpy === 0 ? '¥0' : `約 ¥${sampleJpy.toFixed(1)}`}</strong></td>
                   <td style="font-size:12px">${esc(v.note || '')}</td>
                 </tr>
               `;
@@ -2278,19 +2399,21 @@ function renderToolView(toolId) {
         <h3 style="margin-top:0">🧾 記録済みトークン消費履歴 (${records.length}件)</h3>
         <div class="table-scroll">
         <table>
-          <thead><tr><th>日時</th><th>モデル</th><th>作業内容</th><th>入力 / 出力 tokens</th><th>API換算(円)</th></tr></thead>
+          <thead><tr><th>日時</th><th>モデル</th><th>作業内容</th><th>入力 (内キャッシュ) / 出力</th><th>仮想API換算(円)</th></tr></thead>
           <tbody>
             ${records.slice(0, 30).map(r => {
               const p = inferProv(r.model || '');
               const rst = resets[p] || null;
               const isOld = rst && (r.timestamp || '') < rst;
+              const isUnreg = r.pricingStatus === 'unregistered' || r.costUsd === null;
+              const cachedStr = r.cachedInputTokens ? ` (キャッシュ ${Number(r.cachedInputTokens).toLocaleString()})` : '';
               return `
               <tr style="${isOld ? 'opacity:0.48' : ''}">
                 <td style="font-size:11px">${esc((r.timestamp || '').slice(0, 16).replace('T', ' '))}${isOld ? ' <code>旧サイクル</code>' : ''}</td>
                 <td><code>${esc(r.model)}</code> <span class="muted" style="font-size:10px">(${esc(p)})</span></td>
                 <td>${esc(r.task)}${r.note ? `<div class="muted" style="font-size:11px">${esc(r.note)}</div>` : ''}</td>
-                <td>${Number(r.inputTokens || 0).toLocaleString()} / ${Number(r.outputTokens || 0).toLocaleString()}</td>
-                <td><strong>¥${Math.round((r.costUsd || 0) * rate).toLocaleString()}</strong></td>
+                <td>${Number(r.inputTokens || 0).toLocaleString()}${cachedStr} / ${Number(r.outputTokens || 0).toLocaleString()}</td>
+                <td>${isUnreg ? '<span style="background:#b45309;color:#fff;padding:2px 6px;border-radius:6px;font-size:11px;font-weight:700">⚠️ 単価未設定</span>' : `<strong>¥${Math.round((r.costUsd || 0) * rate).toLocaleString()}</strong>`}</td>
               </tr>
               `;
             }).join('')}
@@ -3125,6 +3248,27 @@ function bindToolEvents(toolId) {
     };
     document.querySelectorAll('.cost-plan-chk').forEach(chk => { chk.onchange = syncPlans; });
     if ($('#chkCostFilterSelected')) $('#chkCostFilterSelected').onchange = syncPlans;
+    if ($('#costSetPriceForm')) {
+      $('#costSetPriceForm').onsubmit = async e => {
+        e.preventDefault();
+        const payload = {
+          project: state.registry.activeProjectId,
+          model: $('#cpModel').value.trim(),
+          provider: $('#cpProvider').value,
+          inputPer1M: Number($('#cpIn').value),
+          cachedInputPer1M: Number($('#cpCachedIn').value),
+          outputPer1M: Number($('#cpOut').value),
+        };
+        if (state.staticMode) {
+          const cmd = `node E:\\Unity\\KY-Suite\\ky.mjs cost set-price --model ${payload.model} --provider ${payload.provider} --in ${payload.inputPer1M} --cached-in ${payload.cachedInputPer1M} --out ${payload.outputPer1M}`;
+          try { await navigator.clipboard.writeText(cmd); } catch {}
+          setStatus(`📋 PC同期用コマンドをコピーしました: ${payload.model}`, false);
+        } else {
+          await api('./api/cost/set-price', { method: 'POST', body: JSON.stringify(payload) });
+          await refreshAll();
+        }
+      };
+    }
     document.querySelectorAll('[data-cost-reset]').forEach(btn => {
       btn.onclick = async () => {
         const provider = btn.dataset.costReset;
