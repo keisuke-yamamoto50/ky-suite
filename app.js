@@ -236,7 +236,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
   const stamp = fmtShortDate(state.loadedExportedAt);
-  $('#modePill').textContent = isEncrypted ? `🔐 v7.0 (${stamp || 'AES-256'})` : `静的 v7.0 (${stamp})`;
+  $('#modePill').textContent = isEncrypted ? `🔐 v7.1 (${stamp || 'AES-256'})` : `静的 v7.1 (${stamp})`;
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   if ($('#updateBanner')) $('#updateBanner').style.display = 'none';
@@ -1125,6 +1125,37 @@ function renderToolView(toolId) {
       </div>
     </div>
   `;
+
+  if (toolId === 'game-qa' && rep?.details?.heaviestAssets?.length) {
+    const cats = rep.details.assetSizeByCategory || [];
+    const top10 = rep.details.heaviestAssets || [];
+    html += `
+      <div class="card" style="border-color:#f59e0b">
+        <h3 style="margin-top:0">📦 WebGLビルド容量＆VRAM肥大化 TOP10（軽量化の優先順位）</h3>
+        ${cats.length ? `
+          <div class="metrics-grid" style="margin-bottom:12px">
+            ${cats.map(c => `<div class="metric-box"><div class="k">${esc(c.category)}</div><div class="v">${esc(c.formatted)} <span class="muted" style="font-size:11px">(${c.sharePct}%)</span></div></div>`).join('')}
+          </div>
+        ` : ''}
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>#</th><th>アセットファイル</th><th>種別</th><th>容量</th><th>推奨圧縮・軽量化アクション</th></tr></thead>
+          <tbody>
+            ${top10.map((a, idx) => `
+              <tr>
+                <td><strong>${idx + 1}</strong></td>
+                <td><code>${esc(a.file)}</code></td>
+                <td>${esc(a.category)}</td>
+                <td class="${a.size >= 4 * 1024 * 1024 ? 'sev-warn' : ''}"><strong>${esc(a.sizeFormatted)}</strong></td>
+                <td style="font-size:12px">${esc(a.advice)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>
+    `;
+  }
 
   if (toolId === 'release-readiness') {
     const checks = rep?.details?.checks || [];

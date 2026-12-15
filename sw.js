@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ky-hub-20261215062953';
+const CACHE_NAME = 'ky-hub-20261215063338';
 const APP_SHELL = [
   './',
   './index.html',
