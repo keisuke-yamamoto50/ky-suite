@@ -236,7 +236,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
   const stamp = fmtShortDate(state.loadedExportedAt);
-  $('#modePill').textContent = isEncrypted ? `🔐 v6.3 (${stamp || 'AES-256'})` : `静的 v6.3 (${stamp})`;
+  $('#modePill').textContent = isEncrypted ? `🔐 v6.4 (${stamp || 'AES-256'})` : `静的 v6.4 (${stamp})`;
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   if ($('#updateBanner')) $('#updateBanner').style.display = 'none';
@@ -834,9 +834,11 @@ function buildAiFixPromptText() {
     lines.push('- **Scene / Prefab 保護**: `.unity` / `.prefab` YAML を直接手編集して壊さないこと（C# コード修正を原則とする）。新規ファイル作成時は `.meta` 整合性に注意すること。');
   }
   lines.push('- **テスト改ざん禁止 (Anti-Reward-Hacking)**: テストやアサートを弱めたり削除して通すことは厳禁。必ず実装側の根本原因を修正すること。');
-  lines.push('- **誤検知の扱い**: 静的解析の誤検知（実際には安全・意図済み）であれば無理に書き換えず、根拠を報告してスキップすること。');
+  lines.push('- **【最重要】ユーザー必須修正指定の厳守**: `🔥 ユーザー必須修正` マークが付いている項目は、たとえ重要度が `WARN` や `INFO` であっても **ユーザーが明示的に修正を希望した必須タスク** です。AIの独断で「軽微だから修正不要」「現状維持でよい」とスキップすることは厳禁とし、必ず修正実装すること（技術的に不可能な場合のみ明確な根拠と代替案を提示）。');
+  lines.push('- **通常項目の誤検知の扱い**: 必須修正指定が無い項目が明確な静的解析の誤検知である場合のみ、根拠を報告してスキップしてよい。');
   lines.push('');
 
+  const mustFixMap = loadLocalMustFixMap();
   const idxRep = getReport('project-indexer');
   const idxFiles = idxRep?.details?.topFiles || [];
   const idxImpacts = idxRep?.details?.recentImpacts || [];
@@ -844,7 +846,9 @@ function buildAiFixPromptText() {
   lines.push(`## 2. 対象課題リスト (${items.length}件)`);
   items.forEach((it, idx) => {
     const loc = it.file ? `\`${it.file}${it.line ? `:${it.line}` : ''}\`` : 'プロジェクト全体';
-    lines.push(`### 課題 ${idx + 1}: [${String(it.severity || 'warn').toUpperCase()}] ${loc}`);
+    const key = makeIssueKey(it.toolName, it);
+    const isMust = Boolean(it.mustFix || mustFixMap[key]);
+    lines.push(`### 課題 ${idx + 1}: ${isMust ? '【🔥 ユーザー必須修正・スキップ厳禁】 ' : ''}[${String(it.severity || 'warn').toUpperCase()}] ${loc}`);
     lines.push(`- 検出ツール: ${it.toolName}`);
     lines.push(`- 観測された問題 (OBSERVED): ${it.message}`);
     if (it.suggestion) lines.push(`- 推奨修正方針: ${it.suggestion}`);
@@ -899,25 +903,53 @@ function addLocalIgnoredIssue(key) {
   localStorage.setItem('ky_ignored_issues_v1', JSON.stringify([...set]));
 }
 
+function loadLocalMustFixMap() {
+  try {
+    return JSON.parse(localStorage.getItem('ky_must_fix_issues_v1') || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function toggleLocalMustFix(key, item) {
+  const map = loadLocalMustFixMap();
+  let active = false;
+  if (map[key]) {
+    delete map[key];
+    active = false;
+  } else {
+    map[key] = item;
+    active = true;
+  }
+  localStorage.setItem('ky_must_fix_issues_v1', JSON.stringify(map));
+  return active;
+}
+
 function renderIssues(issues = [], toolName = '') {
   const ignored = loadLocalIgnoredIssues();
+  const mustFixMap = loadLocalMustFixMap();
   const visible = issues.filter(i => !ignored.has(makeIssueKey(toolName || state.activeView, i)));
   if (!visible.length) return `<p class="muted">問題は検出されていません（または無視済み）。</p>`;
   return `<div class="issue-list">${visible.slice(0, 50).map(i => {
     const key = makeIssueKey(toolName || state.activeView, i);
+    const isMustFix = Boolean(mustFixMap[key]);
     const checked = state.selectedIssues.has(key) ? 'checked' : '';
     return `
-    <div class="issue-item ${esc(i.severity)}">
+    <div class="issue-item ${esc(i.severity)}" style="${isMustFix ? 'border-color:#ef4444;box-shadow:0 0 0 1px rgba(239,68,68,0.45)' : ''}">
       <div class="row" style="align-items:flex-start;gap:8px;flex-wrap:nowrap">
         <input type="checkbox" class="issue-pick-chk" data-issue-key="${esc(key)}" data-issue-tool="${esc(toolName || state.activeView)}" data-issue-sev="${esc(i.severity || 'info')}" data-issue-file="${esc(i.file || '')}" data-issue-line="${esc(i.line || '')}" data-issue-msg="${esc(i.message || '')}" data-issue-sug="${esc(i.suggestion || '')}" data-issue-snip="${esc(i.snippet || '')}" ${checked} style="margin-top:3px;width:18px;height:18px;flex-shrink:0">
         <div style="flex:1;min-width:0">
           <div class="row space-between" style="gap:6px">
             <div class="issue-meta">
+              ${isMustFix ? '<span style="background:#dc2626;color:#fff;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700">🔥 ユーザー必須修正</span> ' : ''}
               <strong class="sev-${esc(i.severity)}">[${esc(i.severity).toUpperCase()}]</strong>
               ${i.category ? `<span>${esc(i.category)}</span>` : ''}
               ${i.file ? ` · <code>${esc(i.file)}${i.line ? `:${i.line}` : ''}</code>` : ''}
             </div>
-            <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" data-ignore-issue-key="${esc(key)}" title="誤検知・意図済みの項目を無視リストに追加">🙈 無視</button>
+            <div class="row" style="gap:4px">
+              <button type="button" class="btn btn-sm ${isMustFix ? 'btn-primary' : 'btn-ghost'}" style="padding:2px 6px;font-size:11px;${isMustFix ? 'background:#dc2626;border-color:#dc2626' : ''}" data-must-fix-key="${esc(key)}" data-issue-tool="${esc(toolName || state.activeView)}" data-issue-sev="${esc(i.severity || 'info')}" data-issue-file="${esc(i.file || '')}" data-issue-line="${esc(i.line || '')}" data-issue-msg="${esc(i.message || '')}" data-issue-sug="${esc(i.suggestion || '')}" data-issue-snip="${esc(i.snippet || '')}" title="Warn/InfoでもAIに必ず直させる">${isMustFix ? '🔥 必須修正ON' : '🔥 必須修正'}</button>
+              <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" data-ignore-issue-key="${esc(key)}" title="誤検知・意図済みの項目を無視リストに追加">🙈 無視</button>
+            </div>
           </div>
           <div class="issue-msg">${esc(i.message)}</div>
           ${i.suggestion ? `<div class="issue-sug">💡 ${esc(i.suggestion)}</div>` : ''}
@@ -2012,6 +2044,37 @@ function bindToolEvents(toolId) {
     };
   });
 
+  document.querySelectorAll('[data-must-fix-key]').forEach(btn => {
+    btn.onclick = async () => {
+      const key = btn.dataset.mustFixKey;
+      const item = {
+        key,
+        toolName: btn.dataset.issueTool,
+        severity: btn.dataset.issueSev,
+        file: btn.dataset.issueFile,
+        line: btn.dataset.issueLine,
+        message: btn.dataset.issueMsg,
+        suggestion: btn.dataset.issueSug,
+        snippet: btn.dataset.issueSnip || '',
+        mustFix: true,
+      };
+      const active = toggleLocalMustFix(key, item);
+      if (active) state.selectedIssues.set(key, item);
+      else state.selectedIssues.delete(key);
+      updateSelectedIssueBadge();
+      if (!state.staticMode) {
+        try {
+          await api('./api/issues/must-fix', {
+            method: 'POST',
+            body: JSON.stringify({ project: state.registry.activeProjectId, ...item }),
+          });
+        } catch {}
+      }
+      setStatus(active ? '🔥 「必須修正（スキップ厳禁）」に指定しました' : '必須修正の指定を解除しました', false);
+      renderMain();
+    };
+  });
+
   document.querySelectorAll('[data-ignore-issue-key]').forEach(btn => {
     btn.onclick = async () => {
       const key = btn.dataset.ignoreIssueKey;
@@ -2869,6 +2932,40 @@ $('#btnOpenPromptBuilder').onclick = () => {
 $('#btnClosePromptModal').onclick = () => $('#promptBuilderModal').close();
 $('#pbTargetAi').onchange = () => { $('#pbOutputText').value = buildAiFixPromptText(); };
 $('#pbExtraNote').oninput = () => { $('#pbOutputText').value = buildAiFixPromptText(); };
+if ($('#btnSelectMustFix')) {
+  $('#btnSelectMustFix').onclick = () => {
+    const map = loadLocalMustFixMap();
+    for (const [k, item] of Object.entries(map)) {
+      state.selectedIssues.set(k, { ...item, mustFix: true });
+    }
+    updateSelectedIssueBadge();
+    $('#pbOutputText').value = buildAiFixPromptText();
+    renderMain();
+  };
+}
+if ($('#btnSelectErrorAndWarn')) {
+  $('#btnSelectErrorAndWarn').onclick = () => {
+    for (const r of state.data?.suite?.reports || []) {
+      for (const i of r.issues || []) {
+        if (i.severity === 'error' || i.severity === 'warn') {
+          const key = makeIssueKey(r.toolName, i);
+          state.selectedIssues.set(key, {
+            toolName: r.toolName,
+            severity: i.severity,
+            file: i.file || '',
+            line: i.line || '',
+            message: i.message || '',
+            suggestion: i.suggestion || '',
+            snippet: i.snippet || '',
+          });
+        }
+      }
+    }
+    updateSelectedIssueBadge();
+    $('#pbOutputText').value = buildAiFixPromptText();
+    renderMain();
+  };
+}
 $('#btnSelectAllErrors').onclick = () => {
   for (const r of state.data?.suite?.reports || []) {
     for (const i of r.issues || []) {
