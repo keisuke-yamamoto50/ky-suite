@@ -236,7 +236,7 @@ function applyStaticBundle(bundle, isEncrypted = false) {
   state.registry.activeProjectId = activeId;
   state.data = bundle.states?.[activeId] || Object.values(bundle.states || {})[0] || null;
   const stamp = fmtShortDate(state.loadedExportedAt);
-  $('#modePill').textContent = isEncrypted ? `🔐 v6.4 (${stamp || 'AES-256'})` : `静的 v6.4 (${stamp})`;
+  $('#modePill').textContent = isEncrypted ? `🔐 v7.0 (${stamp || 'AES-256'})` : `静的 v7.0 (${stamp})`;
   if ($('#btnLockVault')) $('#btnLockVault').hidden = !isEncrypted;
   if ($('#btnDeployPwa')) $('#btnDeployPwa').hidden = true;
   if ($('#updateBanner')) $('#updateBanner').style.display = 'none';
@@ -1125,6 +1125,47 @@ function renderToolView(toolId) {
       </div>
     </div>
   `;
+
+  if (toolId === 'release-readiness') {
+    const checks = rep?.details?.checks || [];
+    const passed = checks.filter(c => c.status === 'pass').length;
+    const failed = checks.filter(c => c.status === 'fail').length;
+    const unverified = checks.filter(c => c.status === 'unverified').length;
+    html += `
+      <div class="card" style="border-color:#22c55e">
+        <h3 style="margin-top:0">📋 公開前チェック一覧（ビルド: ${esc(rep?.details?.buildName || '-')}）</h3>
+        <p class="muted" style="margin-top:0">「合格」「失敗」「未実施」を厳密に分離します。未実施は合格にカウントせず、公開処理も自動では行いません。</p>
+        <div class="metrics-grid" style="margin-bottom:12px">
+          <div class="metric-box"><div class="k">✅ 合格</div><div class="v" style="color:#4ade80">${passed} 件</div></div>
+          <div class="metric-box"><div class="k">❌ 失敗</div><div class="v" style="color:#f87171">${failed} 件</div></div>
+          <div class="metric-box"><div class="k">⬜ 未実施（要確認）</div><div class="v" style="color:#fbbf24">${unverified} 件</div></div>
+        </div>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>状態</th><th>検査項目</th><th>対象端末</th><th>種別</th><th>根拠（ログ / スクショ）</th></tr></thead>
+          <tbody>
+            ${checks.map(c => {
+              const badge = c.status === 'pass'
+                ? '<span style="background:#15803d;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">✅ 合格</span>'
+                : c.status === 'fail'
+                  ? '<span style="background:#dc2626;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">❌ 失敗</span>'
+                  : '<span style="background:#b45309;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">⬜ 未実施</span>';
+              return `
+                <tr>
+                  <td>${badge}</td>
+                  <td><strong>${esc(c.name)}</strong></td>
+                  <td>${esc(c.device)}</td>
+                  <td><code>${esc(c.mode)}</code></td>
+                  <td style="font-size:12px">${esc(c.evidence)}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>
+    `;
+  }
 
   if (toolId === 'ai-request-room') {
     const reqs = getMergedAiRequests(rep);
