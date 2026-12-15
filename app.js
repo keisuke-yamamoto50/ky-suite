@@ -1205,14 +1205,22 @@ function compressImageFileToDataUrl(file, maxW = 720, quality = 0.72) {
 }
 
 function loadLocalCostSettings(rep) {
+  const serverResets = rep?.details?.providerResets || {};
   try {
     const saved = JSON.parse(localStorage.getItem('ky_cost_settings_v1') || 'null');
-    if (saved && Array.isArray(saved.selectedPlans)) return saved;
+    if (saved && Array.isArray(saved.selectedPlans)) {
+      const mergedResets = { ...serverResets };
+      for (const [k, v] of Object.entries(saved.providerResets || {})) {
+        if (!mergedResets[k] || String(v) > String(mergedResets[k])) mergedResets[k] = v;
+      }
+      return { ...saved, providerResets: mergedResets };
+    }
   } catch {}
   return {
     selectedPlans: rep?.details?.selectedPlans || ['openai-plus', 'google-ai-pro', 'local-free'],
     usdToJpy: rep?.details?.usdToJpy || 150,
     filterBySelected: true,
+    providerResets: { ...serverResets },
   };
 }
 function saveLocalCostSettings(cfg) {
@@ -2137,30 +2145,83 @@ function renderToolView(toolId) {
     const fixedMonthlyJpy = activePlans.reduce((sum, p) => sum + (p.monthlyJpy || 0), 0);
 
     const m = rep?.metrics;
-    const monthApiJpy = Math.round((m?.monthCostUsd ?? 0) * rate);
-    const totalMonthJpy = fixedMonthlyJpy + monthApiJpy;
-    const budgetJpy = Math.round((m?.monthlyBudgetUsd ?? 30) * rate);
-    const pct = Math.min(100, m?.budgetUsedPercent || 0);
     const records = rep?.details?.records || [];
+    const resets = cfg.providerResets || {};
+    const inferProv = model => presets[model]?.provider
+      || (/gpt|codex|^o[0-9]/i.test(model) ? 'OpenAI' : /claude/i.test(model) ? 'Anthropic' : /gemini/i.test(model) ? 'Google' : 'Local');
+
+    // プロバイダー別の現在サイクル集計（リセット日時以降のみカウント）
+    const provStats = {};
+    for (const p of ['OpenAI', 'Anthropic', 'Google', 'Local']) {
+      provStats[p] = { count: 0, inTok: 0, outTok: 0, costUsd: 0, resetAt: resets[p] || null };
+    }
+    let cycleApiUsd = 0;
+    const nowYm = new Date().toISOString().slice(0, 7);
+    for (const r of records) {
+      const p = inferProv(r.model || '');
+      const rst = resets[p] || null;
+      const inCycle = rst ? (r.timestamp || '') >= rst : (r.timestamp || '').startsWith(nowYm);
+      if (inCycle && provStats[p]) {
+        provStats[p].count++;
+        provStats[p].inTok += Number(r.inputTokens || 0);
+        provStats[p].outTok += Number(r.outputTokens || 0);
+        provStats[p].costUsd += Number(r.costUsd || 0);
+        cycleApiUsd += Number(r.costUsd || 0);
+      }
+    }
+
+    const monthApiJpy = Math.round(cycleApiUsd * rate);
+    const totalMonthJpy = fixedMonthlyJpy + monthApiJpy;
+    const budgetUsd = m?.monthlyBudgetUsd ?? 30;
+    const budgetJpy = Math.round(budgetUsd * rate);
+    const pct = Math.min(100, budgetUsd > 0 ? Number(((cycleApiUsd / budgetUsd) * 100).toFixed(1)) : 0);
 
     const filteredModels = Object.entries(presets).filter(([, v]) => {
       if (!cfg.filterBySelected || activeProviders.size === 0) return true;
       return activeProviders.has(v.provider || 'Local');
     });
+    const visibleProviders = ['OpenAI', 'Anthropic', 'Google', 'Local'].filter(p => !cfg.filterBySelected || activeProviders.size === 0 || activeProviders.has(p) || provStats[p].count > 0);
 
     html += `
       <div class="card" style="border-color:#f59e0b">
         <div class="row space-between" style="margin-bottom:8px">
-          <h3 style="margin:0">💴 今月のAI開発コスト（日本円換算 / 1USD=${rate}円）</h3>
-          <button id="btnCopyCostRule" class="btn btn-sm btn-secondary">📋 AI向けコスト記録コマンドをコピー</button>
+          <h3 style="margin:0">💴 今サイクルのAI開発コスト（日本円換算 / 1USD=${rate}円）</h3>
+          <div class="row" style="gap:6px">
+            <button id="btnCopyCostRule" class="btn btn-sm btn-secondary">📋 AI向けコスト記録コマンドをコピー</button>
+            <button class="btn btn-sm btn-ghost" data-cost-reset="all">🔄 全AIまとめてリセット</button>
+          </div>
         </div>
         <div class="metrics-grid" style="margin-bottom:12px">
           <div class="metric-box"><div class="k">契約プラン固定費 (月額)</div><div class="v">¥${fixedMonthlyJpy.toLocaleString()}</div></div>
-          <div class="metric-box"><div class="k">今月API換算トークン費</div><div class="v">¥${monthApiJpy.toLocaleString()} <span class="muted" style="font-size:11px">($${(m?.monthCostUsd ?? 0).toFixed(3)})</span></div></div>
-          <div class="metric-box"><div class="k">今月トータル目安</div><div class="v" style="color:#fbbf24">¥${totalMonthJpy.toLocaleString()}</div></div>
+          <div class="metric-box"><div class="k">今サイクルAPI換算費</div><div class="v">¥${monthApiJpy.toLocaleString()} <span class="muted" style="font-size:11px">($${cycleApiUsd.toFixed(3)})</span></div></div>
+          <div class="metric-box"><div class="k">今サイクル合計目安</div><div class="v" style="color:#fbbf24">¥${totalMonthJpy.toLocaleString()}</div></div>
           <div class="metric-box"><div class="k">API予算消化率 (予算¥${budgetJpy.toLocaleString()})</div><div class="v">${pct}%</div></div>
         </div>
         <div class="bar-wrap"><div class="bar-fill" style="width:${pct}%"></div></div>
+      </div>
+
+      <div class="card" style="border-color:#38bdf8">
+        <h3 style="margin-top:0">🔄 AI別の契約更新リセット＆今サイクル消費状況</h3>
+        <p class="muted" style="margin-top:0">各AIの契約更新日が来たら、該当AIの「契約更新リセット」を押すとそのAIだけ 0 からカウントし直せます（過去の履歴データは消えずに残ります）。</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px">
+          ${visibleProviders.map(p => {
+            const st = provStats[p];
+            const plansForP = activePlans.filter(pl => pl.provider === p).map(pl => pl.name).join(' / ') || '未選択';
+            const jpy = Math.round(st.costUsd * rate);
+            return `
+              <div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:rgba(15,23,42,0.45)">
+                <div class="row space-between" style="margin-bottom:6px">
+                  <strong style="font-size:15px">${esc(p)}</strong>
+                  <button class="btn btn-sm btn-primary" data-cost-reset="${esc(p)}">🔄 契約更新リセット</button>
+                </div>
+                <div class="muted" style="font-size:11px;margin-bottom:6px">プラン: ${esc(plansForP)}</div>
+                <div style="font-size:13px">今サイクル: <strong>¥${jpy.toLocaleString()}</strong> <span class="muted">(${st.count}件)</span></div>
+                <div class="muted" style="font-size:11px">Tokens: 入力 ${st.inTok.toLocaleString()} / 出力 ${st.outTok.toLocaleString()}</div>
+                <div class="muted" style="font-size:11px;margin-top:4px">リセット日: ${st.resetAt ? esc(st.resetAt.slice(0, 16).replace('T', ' ')) : '今月1日〜 (未リセット)'}</div>
+              </div>
+            `;
+          }).join('')}
+        </div>
       </div>
 
       <div class="card">
@@ -2219,15 +2280,20 @@ function renderToolView(toolId) {
         <table>
           <thead><tr><th>日時</th><th>モデル</th><th>作業内容</th><th>入力 / 出力 tokens</th><th>API換算(円)</th></tr></thead>
           <tbody>
-            ${records.slice(0, 30).map(r => `
-              <tr>
-                <td style="font-size:11px">${esc((r.timestamp || '').slice(0, 16).replace('T', ' '))}</td>
-                <td><code>${esc(r.model)}</code></td>
+            ${records.slice(0, 30).map(r => {
+              const p = inferProv(r.model || '');
+              const rst = resets[p] || null;
+              const isOld = rst && (r.timestamp || '') < rst;
+              return `
+              <tr style="${isOld ? 'opacity:0.48' : ''}">
+                <td style="font-size:11px">${esc((r.timestamp || '').slice(0, 16).replace('T', ' '))}${isOld ? ' <code>旧サイクル</code>' : ''}</td>
+                <td><code>${esc(r.model)}</code> <span class="muted" style="font-size:10px">(${esc(p)})</span></td>
                 <td>${esc(r.task)}${r.note ? `<div class="muted" style="font-size:11px">${esc(r.note)}</div>` : ''}</td>
                 <td>${Number(r.inputTokens || 0).toLocaleString()} / ${Number(r.outputTokens || 0).toLocaleString()}</td>
                 <td><strong>¥${Math.round((r.costUsd || 0) * rate).toLocaleString()}</strong></td>
               </tr>
-            `).join('')}
+              `;
+            }).join('')}
           </tbody>
         </table>
         </div>
@@ -3059,6 +3125,32 @@ function bindToolEvents(toolId) {
     };
     document.querySelectorAll('.cost-plan-chk').forEach(chk => { chk.onchange = syncPlans; });
     if ($('#chkCostFilterSelected')) $('#chkCostFilterSelected').onchange = syncPlans;
+    document.querySelectorAll('[data-cost-reset]').forEach(btn => {
+      btn.onclick = async () => {
+        const provider = btn.dataset.costReset;
+        const label = provider === 'all' ? '全AI' : provider;
+        if (!confirm(`${label} の契約更新リセットを実行しますか？\n（この時点から 0 円・0 tokens でカウントし直します。過去履歴は残ります）`)) return;
+        const rep = getReport('cost-tracker');
+        const cfg = loadLocalCostSettings(rep);
+        const now = new Date().toISOString();
+        cfg.providerResets = { ...(cfg.providerResets || {}) };
+        const targets = provider === 'all' ? ['OpenAI', 'Anthropic', 'Google', 'Local'] : [provider];
+        for (const p of targets) cfg.providerResets[p] = now;
+        saveLocalCostSettings(cfg);
+        if (!state.staticMode) {
+          try {
+            await api('./api/cost/reset', {
+              method: 'POST',
+              body: JSON.stringify({ project: state.registry.activeProjectId, provider }),
+            });
+            await refreshAll();
+            return;
+          } catch {}
+        }
+        setStatus(`🔄 ${label} を契約更新リセットしました（ここから0円カウント開始）`, false);
+        renderMain();
+      };
+    });
   }
 
   if (toolId === 'cost-tracker' && $('#costForm')) {
