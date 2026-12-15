@@ -1140,6 +1140,85 @@ function getMergedAiRequests(rep) {
   return [...(ov.added || []), ...base];
 }
 
+function loadLocalSkillFactoryOverlay() {
+  try {
+    return JSON.parse(localStorage.getItem('ky_skill_factory_v1') || '{"added":[],"patches":{}}');
+  } catch {
+    return { added: [], patches: {} };
+  }
+}
+function saveLocalSkillFactoryOverlay(ov) {
+  localStorage.setItem('ky_skill_factory_v1', JSON.stringify(ov));
+}
+function getMergedSkillFactory(rep) {
+  const ov = loadLocalSkillFactoryOverlay();
+  const rank = { draft: 0, approved: 1, rejected: 1 };
+  const base = (rep?.details?.skills || []).map(s => {
+    const p = ov.patches[s.id];
+    if (!p) return s;
+    const keepServer = (rank[s.status] ?? 0) >= (rank[p.status] ?? -1) && s.status !== 'draft';
+    return { ...s, ...p, status: keepServer ? s.status : p.status, userNote: s.userNote || p.userNote || '' };
+  });
+  return [...(ov.added || []), ...base];
+}
+
+function loadLocalPlaytestOverlay() {
+  try {
+    return JSON.parse(localStorage.getItem('ky_playtest_fb_v1') || '{"added":[],"patches":{}}');
+  } catch {
+    return { added: [], patches: {} };
+  }
+}
+function saveLocalPlaytestOverlay(ov) {
+  localStorage.setItem('ky_playtest_fb_v1', JSON.stringify(ov));
+}
+function getMergedPlaytestFeedback() {
+  const ov = loadLocalPlaytestOverlay();
+  const base = (state.data.playtestFeedback?.items || []).map(i => {
+    const p = ov.patches[i.id];
+    return p ? { ...i, ...p } : i;
+  });
+  return [...(ov.added || []), ...base];
+}
+function compressImageFileToDataUrl(file, maxW = 720, quality = 0.72) {
+  return new Promise(resolve => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxW / Math.max(1, img.width));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        c.getContext('2d').drawImage(img, 0, 0, w, h);
+        URL.revokeObjectURL(url);
+        resolve(c.toDataURL('image/jpeg', quality));
+      } catch {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+    img.src = url;
+  });
+}
+
+function loadLocalCostSettings(rep) {
+  try {
+    const saved = JSON.parse(localStorage.getItem('ky_cost_settings_v1') || 'null');
+    if (saved && Array.isArray(saved.selectedPlans)) return saved;
+  } catch {}
+  return {
+    selectedPlans: rep?.details?.selectedPlans || ['openai-plus', 'google-ai-pro', 'local-free'],
+    usdToJpy: rep?.details?.usdToJpy || 150,
+    filterBySelected: true,
+  };
+}
+function saveLocalCostSettings(cfg) {
+  localStorage.setItem('ky_cost_settings_v1', JSON.stringify(cfg));
+}
+
 function renderToolView(toolId) {
   const toolMeta = state.data.tools.find(t => t.id === toolId);
   const rep = getReport(toolId);
@@ -1235,6 +1314,67 @@ function renderToolView(toolId) {
               </div>
             `;
           }).join('') : '<p class="muted">現在、AIからの未確認連絡はありません。</p>'}
+        </div>
+      </div>
+    `;
+  }
+
+  if (toolId === 'skill-factory') {
+    const skills = getMergedSkillFactory(rep);
+    const draftCnt = skills.filter(s => s.status === 'draft').length;
+    const approvedCnt = skills.filter(s => s.status === 'approved').length;
+    html += `
+      <div class="card" style="border-color:#10b981">
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">🏭 スキル工場（AIミス再発防止スキル審査ボード）</h3>
+          <div class="row" style="gap:6px">
+            <button id="btnReloadSkillFactory" class="btn btn-sm btn-primary">🔄 最新下書きを再読み込み</button>
+            <button id="btnCopySkillFactoryRule" class="btn btn-sm btn-secondary">📋 AI向け提出コマンドをコピー</button>
+          </div>
+        </div>
+        <p class="muted" style="margin-top:0">AIがやらかしたミス・手戻りを自ら再発防止スキル（<code>SKILL.md</code>）下書きとして提出する工場です。<strong>あなたが「✅ 承認してスキル化」を押したものだけ</strong>が正式スキルとして保存されます（審査待ち: <strong>${draftCnt}件</strong> / 承認済: <strong>${approvedCnt}件</strong>）。</p>
+        <details style="margin-bottom:12px">
+          <summary class="btn btn-primary btn-sm" style="display:inline-block;list-style:none">＋ 手動で再発防止スキル下書きを追加</summary>
+          <form id="skillFactoryForm" style="margin-top:10px">
+            <div class="form-grid">
+              <input type="text" id="sfAiName" placeholder="学習元AI/担当 (例: Codex)" value="ユーザー">
+              <input type="text" id="sfSlug" placeholder="スキルID(英小文字・任意)">
+            </div>
+            <div class="field"><input type="text" id="sfTitle" placeholder="タイトル (例: WebGLビルド前に公開定義チェックを必ず実行)" required></div>
+            <div class="field"><textarea id="sfMistake" rows="2" placeholder="起きたミス・原因"></textarea></div>
+            <div class="field"><textarea id="sfRule" rows="2" placeholder="次から必ず守る再発防止ルール" required></textarea></div>
+            <div class="field"><input type="text" id="sfCheck" placeholder="確認コマンド（任意）"></div>
+            <button type="submit" class="btn btn-primary btn-sm">🏭 スキル下書きを登録</button>
+          </form>
+        </details>
+        <div class="issue-list">
+          ${skills.length ? skills.map(s => {
+            const stBadge = s.status === 'approved'
+              ? '<span style="background:#15803d;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">✅ 承認・スキル化済</span>'
+              : s.status === 'rejected'
+                ? '<span style="background:#64748b;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">❌ 却下</span>'
+                : '<span style="background:#d97706;color:#fff;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700">📝 確認待ち</span>';
+            return `
+              <div class="issue-item ${s.status === 'approved' ? 'info' : 'warn'}" style="${s.status === 'rejected' ? 'opacity:0.65' : ''}">
+                <div class="row space-between">
+                  <div class="issue-meta">${stBadge} · <strong>🤖 ${esc(s.aiName)}</strong> · <code>${esc(s.slug)}</code></div>
+                  <span class="muted" style="font-size:11px">${esc((s.updatedAt || '').slice(0, 10))}</span>
+                </div>
+                <div class="issue-msg" style="margin-top:6px">${esc(s.title)}</div>
+                ${s.mistake ? `<div class="muted" style="font-size:12px;margin-top:4px">⚠️ <strong>発生したミス:</strong> ${esc(s.mistake)}</div>` : ''}
+                ${s.preventionRule ? `<div class="issue-sug" style="margin-top:4px">🛡️ <strong>再発防止ルール:</strong> ${esc(s.preventionRule)}</div>` : ''}
+                ${s.checkCommand ? `<div class="muted" style="font-size:12px;margin-top:4px">🔍 確認: <code>${esc(s.checkCommand)}</code></div>` : ''}
+                ${s.exportedPath ? `<div class="muted" style="font-size:11px;margin-top:4px">📄 書き出し先: <code>${esc(s.exportedPath)}</code></div>` : ''}
+                ${s.userNote ? `<div class="issue-sug" style="margin-top:4px">💬 ユーザーメモ: ${esc(s.userNote)}</div>` : ''}
+                ${s.skillMarkdown ? `<details style="margin-top:6px"><summary class="muted" style="cursor:pointer;font-size:11px">SKILL.md プレビューを開く</summary><pre class="md-box" style="margin-top:6px;font-size:11px">${esc(s.skillMarkdown)}</pre></details>` : ''}
+                <div class="row" style="margin-top:8px;gap:6px">
+                  <button class="btn btn-sm btn-primary" data-sf-act="approved" data-sf-id="${esc(s.id)}">✅ 承認してスキル化</button>
+                  <button class="btn btn-sm btn-ghost" data-sf-act="rejected" data-sf-id="${esc(s.id)}">❌ 却下</button>
+                  <button class="btn btn-sm btn-secondary" data-sf-copy="${esc(s.id)}">📋 SKILL.mdコピー</button>
+                </div>
+              </div>
+            `;
+          }).join('') : '<p class="muted">まだスキル下書きはありません。</p>'}
         </div>
       </div>
     `;
@@ -1705,12 +1845,14 @@ function renderToolView(toolId) {
   }
 
   if (toolId === 'playtest-feedback') {
-    const fbItems = state.data.playtestFeedback?.items || [];
+    const fbItems = getMergedPlaytestFeedback();
     html += `
-      <div class="card">
-        <h3 style="margin-top:0">スマホ実機プレイテスト フィードバック即送信</h3>
-        <p class="muted">遊んで気づいた点（AIの単調さ・マップ・モデル・UI）をメモ＋スクショで送ると、自動でAI共有(HANDOFF.md)にも登録されます。</p>
-        ${state.staticMode ? '<p class="muted">※ PCライブ接続時に送信できます。</p>' : `
+      <div class="card" style="border-color:#38bdf8">
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">📱 スマホ実機プレイテスト フィードバック即送信</h3>
+          <button id="btnCopyFbToAi" class="btn btn-sm btn-secondary">🤖 未対応メモをAI向けコピー</button>
+        </div>
+        <p class="muted" style="margin-top:0">スマホでもPCでもそのまま文字入力＆スクショ添付ができます（スマホPWA時は画像を自動軽量化して端末内へ保存、PCライブ接続時はサーバー＆HANDOFF.mdへ即時保存）。</p>
         <form id="fbForm">
           <div class="form-grid">
             <select id="fbCategory">
@@ -1730,25 +1872,30 @@ function renderToolView(toolId) {
           <div class="field"><input type="text" id="fbTitle" placeholder="タイトル (例: 騎馬AIが正面突撃ばかりで単調)" required></div>
           <div class="field"><textarea id="fbNote" rows="3" placeholder="詳細メモ（どう変えたいか・どの場面か）"></textarea></div>
           <div class="field">
-            <span>スクリーンショット添付（任意・スマホの写真ライブラリ対応）</span>
+            <span>📷 スクリーンショット添付（任意・スマホの写真ライブラリ/カメラ対応）</span>
             <input type="file" id="fbImage" accept="image/*">
           </div>
-          <button type="submit" class="btn btn-primary">📤 フィードバックを送信＆AI共有へ登録</button>
-        </form>`}
+          <button type="submit" class="btn btn-primary">📤 フィードバックを保存・送信</button>
+        </form>
       </div>
       ${fbItems.length ? `
       <div class="card">
         <h3 style="margin-top:0">フィードバック一覧 (${fbItems.length}件)</h3>
         <div class="table-scroll">
         <table>
-          <thead><tr><th>カテゴリ</th><th>内容</th><th>状態</th>${state.staticMode ? '' : '<th>操作</th>'}</tr></thead>
+          <thead><tr><th>カテゴリ</th><th>内容・スクショ</th><th>状態</th><th>操作</th></tr></thead>
           <tbody>
             ${fbItems.map(i => `
               <tr>
-                <td><code>${esc(i.category)}</code></td>
-                <td><strong>${esc(i.title)}</strong><div class="muted" style="font-size:12px">${esc(i.note)}</div>${i.imagePath ? `<div class="muted" style="font-size:11px">📷 ${esc(i.imagePath)}</div>` : ''}</td>
+                <td><code>${esc(i.category)}</code><div class="muted" style="font-size:11px">${esc(i.device || '')}</div></td>
+                <td>
+                  <strong>${esc(i.title)}</strong>
+                  <div class="muted" style="font-size:12px">${esc(i.note)}</div>
+                  ${i.imageDataUrl ? `<img src="${i.imageDataUrl}" alt="screenshot" style="max-width:180px;max-height:140px;border-radius:6px;margin-top:6px;border:1px solid var(--border);display:block">` : ''}
+                  ${i.imagePath ? `<div class="muted" style="font-size:11px">📷 ${esc(i.imagePath)}</div>` : ''}
+                </td>
                 <td>${esc(i.status)}</td>
-                ${state.staticMode ? '' : `<td><button class="btn btn-sm btn-ghost" data-toggle-fb="${esc(i.id)}" data-next="${i.status === 'open' ? 'resolved' : 'open'}">${i.status === 'open' ? '解決' : '再オープン'}</button></td>`}
+                <td><button class="btn btn-sm btn-ghost" data-toggle-fb="${esc(i.id)}" data-next="${i.status === 'open' ? 'resolved' : 'open'}">${i.status === 'open' ? '解決' : '再オープン'}</button></td>
               </tr>
             `).join('')}
           </tbody>
@@ -1980,25 +2127,119 @@ function renderToolView(toolId) {
   }
 
   if (toolId === 'cost-tracker') {
-    const presets = state.data.pricingPresets || {};
+    const presets = rep?.details?.pricing || state.data.pricingPresets || {};
+    const planCatalog = rep?.details?.planCatalog || [];
+    const cfg = loadLocalCostSettings(rep);
+    const rate = Number(cfg.usdToJpy) || 150;
+    const selectedSet = new Set(cfg.selectedPlans || []);
+    const activePlans = planCatalog.filter(p => selectedSet.has(p.id));
+    const activeProviders = new Set(activePlans.map(p => p.provider));
+    const fixedMonthlyJpy = activePlans.reduce((sum, p) => sum + (p.monthlyJpy || 0), 0);
+
     const m = rep?.metrics;
+    const monthApiJpy = Math.round((m?.monthCostUsd ?? 0) * rate);
+    const totalMonthJpy = fixedMonthlyJpy + monthApiJpy;
+    const budgetJpy = Math.round((m?.monthlyBudgetUsd ?? 30) * rate);
     const pct = Math.min(100, m?.budgetUsedPercent || 0);
+    const records = rep?.details?.records || [];
+
+    const filteredModels = Object.entries(presets).filter(([, v]) => {
+      if (!cfg.filterBySelected || activeProviders.size === 0) return true;
+      return activeProviders.has(v.provider || 'Local');
+    });
+
     html += `
-      <div class="card">
-        <h3 style="margin-top:0">今月のAI開発コスト予算</h3>
-        <div class="row space-between" style="margin-bottom:6px">
-          <strong>$${(m?.monthCostUsd ?? 0).toFixed(4)} / $${m?.monthlyBudgetUsd ?? 30}</strong>
-          <span class="muted">${pct}% 使用</span>
+      <div class="card" style="border-color:#f59e0b">
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">💴 今月のAI開発コスト（日本円換算 / 1USD=${rate}円）</h3>
+          <button id="btnCopyCostRule" class="btn btn-sm btn-secondary">📋 AI向けコスト記録コマンドをコピー</button>
+        </div>
+        <div class="metrics-grid" style="margin-bottom:12px">
+          <div class="metric-box"><div class="k">契約プラン固定費 (月額)</div><div class="v">¥${fixedMonthlyJpy.toLocaleString()}</div></div>
+          <div class="metric-box"><div class="k">今月API換算トークン費</div><div class="v">¥${monthApiJpy.toLocaleString()} <span class="muted" style="font-size:11px">($${(m?.monthCostUsd ?? 0).toFixed(3)})</span></div></div>
+          <div class="metric-box"><div class="k">今月トータル目安</div><div class="v" style="color:#fbbf24">¥${totalMonthJpy.toLocaleString()}</div></div>
+          <div class="metric-box"><div class="k">API予算消化率 (予算¥${budgetJpy.toLocaleString()})</div><div class="v">${pct}%</div></div>
         </div>
         <div class="bar-wrap"><div class="bar-fill" style="width:${pct}%"></div></div>
       </div>
+
+      <div class="card">
+        <div class="row space-between" style="margin-bottom:8px">
+          <h3 style="margin:0">📋 契約プラン選択（日本円・絞り込み設定）</h3>
+          <label class="row" style="gap:6px;font-size:12px;cursor:pointer">
+            <input type="checkbox" id="chkCostFilterSelected" ${cfg.filterBySelected ? 'checked' : ''}>
+            選択した会社のモデル単価表だけに絞り込む
+          </label>
+        </div>
+        <p class="muted" style="margin-top:0">使っているプランにチェックを入れると、固定費の合計と下のモデル単価表が自動で絞り込まれます（例: OpenAI ChatGPT Plus ¥3,000/月）。</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px;margin-bottom:10px">
+          ${planCatalog.map(p => `
+            <label style="display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border:1px solid ${selectedSet.has(p.id) ? '#3b82f6' : 'var(--border)'};border-radius:8px;background:${selectedSet.has(p.id) ? 'rgba(59,130,246,0.12)' : 'transparent'};cursor:pointer;font-size:12px">
+              <input type="checkbox" class="cost-plan-chk" value="${esc(p.id)}" ${selectedSet.has(p.id) ? 'checked' : ''} style="margin-top:2px">
+              <div>
+                <div><strong>${esc(p.provider)}</strong> · ${esc(p.name)}</div>
+                <div style="color:#4ade80;font-weight:700">${p.monthlyJpy > 0 ? `¥${p.monthlyJpy.toLocaleString()} / 月` : '¥0 (無料 / 従量)'}</div>
+                <div class="muted" style="font-size:11px">${esc(p.note || '')}</div>
+              </div>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0">📊 各AIモデルのトークン消費単価リスト（日本円目安 / ${filteredModels.length}モデル表示）</h3>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>会社</th><th>モデル</th><th>入力 100万tokens</th><th>出力 100万tokens</th><th>標準1回作業目安 (入力5万/出力1万)</th><th>用途メモ</th></tr></thead>
+          <tbody>
+            ${filteredModels.map(([k, v]) => {
+              const inJpy = Math.round((v.inputPer1M || 0) * rate);
+              const outJpy = Math.round((v.outputPer1M || 0) * rate);
+              const sampleJpy = (((v.inputPer1M || 0) * 0.05) + ((v.outputPer1M || 0) * 0.01)) * rate;
+              return `
+                <tr>
+                  <td><code>${esc(v.provider || 'Local')}</code></td>
+                  <td><strong>${esc(v.label || k)}</strong><div class="muted" style="font-size:11px"><code>${esc(k)}</code></div></td>
+                  <td>¥${inJpy.toLocaleString()} <span class="muted" style="font-size:11px">($${v.inputPer1M})</span></td>
+                  <td>¥${outJpy.toLocaleString()} <span class="muted" style="font-size:11px">($${v.outputPer1M})</span></td>
+                  <td><strong>${sampleJpy === 0 ? '¥0' : `約 ¥${sampleJpy.toFixed(1)}`}</strong></td>
+                  <td style="font-size:12px">${esc(v.note || '')}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>
+
+      ${records.length ? `
+      <div class="card">
+        <h3 style="margin-top:0">🧾 記録済みトークン消費履歴 (${records.length}件)</h3>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>日時</th><th>モデル</th><th>作業内容</th><th>入力 / 出力 tokens</th><th>API換算(円)</th></tr></thead>
+          <tbody>
+            ${records.slice(0, 30).map(r => `
+              <tr>
+                <td style="font-size:11px">${esc((r.timestamp || '').slice(0, 16).replace('T', ' '))}</td>
+                <td><code>${esc(r.model)}</code></td>
+                <td>${esc(r.task)}${r.note ? `<div class="muted" style="font-size:11px">${esc(r.note)}</div>` : ''}</td>
+                <td>${Number(r.inputTokens || 0).toLocaleString()} / ${Number(r.outputTokens || 0).toLocaleString()}</td>
+                <td><strong>¥${Math.round((r.costUsd || 0) * rate).toLocaleString()}</strong></td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        </div>
+      </div>` : ''}
+
       ${state.staticMode ? '' : `
       <div class="card">
-        <h3 style="margin-top:0">AI使用量・コストを記録</h3>
+        <h3 style="margin-top:0">AI使用量・コストを手動記録</h3>
         <form id="costForm">
           <div class="form-grid">
             <select id="costModel">
-              ${Object.entries(presets).map(([k, v]) => `<option value="${esc(k)}">${esc(v.label)}</option>`).join('')}
+              ${Object.entries(presets).map(([k, v]) => `<option value="${esc(k)}">${esc(v.provider || '')} ${esc(v.label || k)}</option>`).join('')}
             </select>
             <input type="number" id="costIn" placeholder="入力トークン" value="20000" min="0">
             <input type="number" id="costOut" placeholder="出力トークン" value="5000" min="0">
@@ -2321,6 +2562,76 @@ function bindToolEvents(toolId) {
           await api('./api/user-inbox/update', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, id, status: 'done', userReply: reply }) });
           await refreshAll();
         }
+      };
+    });
+  }
+
+  if (toolId === 'skill-factory') {
+    if ($('#btnReloadSkillFactory')) $('#btnReloadSkillFactory').onclick = () => reloadStaticDataInPlace();
+    if ($('#btnCopySkillFactoryRule')) {
+      $('#btnCopySkillFactoryRule').onclick = async () => {
+        const txt = 'ミスや手戻りを起こしたら、同じミスを繰り返さないよう次のコマンドでスキル工場へ下書きを提出してください:\nnode E:\\Unity\\KY-Suite\\ky.mjs skill-factory add --ai "あなたのAI名" --title "再発防止タイトル" --mistake "起きたミスと原因" --rule "次から必ず守るルール" --check "確認コマンド"';
+        await navigator.clipboard.writeText(txt);
+        setStatus('AI向けスキル工場提出コマンドをコピーしました', false);
+      };
+    }
+    if ($('#skillFactoryForm')) {
+      $('#skillFactoryForm').onsubmit = async e => {
+        e.preventDefault();
+        const payload = {
+          aiName: $('#sfAiName').value.trim() || 'ユーザー',
+          slug: $('#sfSlug').value.trim(),
+          title: $('#sfTitle').value.trim(),
+          mistake: $('#sfMistake').value.trim(),
+          preventionRule: $('#sfRule').value.trim(),
+          checkCommand: $('#sfCheck').value.trim(),
+        };
+        if (state.staticMode) {
+          const ov = loadLocalSkillFactoryOverlay();
+          const slug = (payload.slug || payload.title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `skill-${Date.now().toString().slice(-4)}`;
+          ov.added.unshift({
+            id: 'local-skill-' + Date.now(),
+            ...payload,
+            slug,
+            status: 'draft',
+            skillMarkdown: `---\nname: ${slug}\ndescription: ${payload.title}\n---\n\n# ${payload.title}\n\n## 発生したミス\n${payload.mistake}\n\n## 再発防止ルール\n${payload.preventionRule}\n`,
+            updatedAt: new Date().toISOString(),
+          });
+          saveLocalSkillFactoryOverlay(ov);
+          setStatus('🏭 スキル下書きを端末内に登録しました', false);
+          renderMain();
+        } else {
+          await api('./api/skill-factory/add', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, ...payload }) });
+          await refreshAll();
+        }
+      };
+    }
+    document.querySelectorAll('[data-sf-act]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.dataset.sfId;
+        const status = btn.dataset.sfAct;
+        const note = prompt(status === 'approved' ? '承認メモ（任意・空欄OK）:' : '却下理由メモ（任意）:', '');
+        if (note === null) return;
+        if (state.staticMode) {
+          const ov = loadLocalSkillFactoryOverlay();
+          ov.patches[id] = { ...(ov.patches[id] || {}), status, userNote: note };
+          saveLocalSkillFactoryOverlay(ov);
+          setStatus(status === 'approved' ? '✅ 承認しました（PC同期またはCLI approveでSKILL.md書き出し可能）' : '❌ 却下しました', false);
+          renderMain();
+        } else {
+          await api('./api/skill-factory/update', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, id, status, userNote: note }) });
+          await refreshAll();
+        }
+      };
+    });
+    document.querySelectorAll('[data-sf-copy]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.dataset.sfCopy;
+        const skills = getMergedSkillFactory(getReport('skill-factory'));
+        const item = skills.find(s => s.id === id);
+        if (!item) return;
+        await navigator.clipboard.writeText(item.skillMarkdown || `# ${item.title}\n${item.preventionRule}`);
+        setStatus('📋 SKILL.md の内容をコピーしました', false);
       };
     });
   }
@@ -2722,6 +3033,34 @@ function bindToolEvents(toolId) {
     });
   }
 
+  if (toolId === 'cost-tracker') {
+    if ($('#btnCopyCostRule')) {
+      $('#btnCopyCostRule').onclick = async () => {
+        const txt = '作業完了時は必ずコストトラッカーへ使用モデルとトークン数を記録してください:\nnode E:\\Unity\\KY-Suite\\ky.mjs cost add --model gpt-5.2-codex --in 50000 --out 12000 --task "作業内容"';
+        await navigator.clipboard.writeText(txt);
+        setStatus('📋 AI向けコスト記録コマンドをコピーしました', false);
+      };
+    }
+    const syncPlans = async () => {
+      const rep = getReport('cost-tracker');
+      const cfg = loadLocalCostSettings(rep);
+      cfg.selectedPlans = Array.from(document.querySelectorAll('.cost-plan-chk:checked')).map(el => el.value);
+      cfg.filterBySelected = Boolean($('#chkCostFilterSelected')?.checked);
+      saveLocalCostSettings(cfg);
+      if (!state.staticMode) {
+        try {
+          await api('./api/cost/plans', {
+            method: 'POST',
+            body: JSON.stringify({ project: state.registry.activeProjectId, selectedPlans: cfg.selectedPlans, usdToJpy: cfg.usdToJpy }),
+          });
+        } catch {}
+      }
+      renderMain();
+    };
+    document.querySelectorAll('.cost-plan-chk').forEach(chk => { chk.onchange = syncPlans; });
+    if ($('#chkCostFilterSelected')) $('#chkCostFilterSelected').onchange = syncPlans;
+  }
+
   if (toolId === 'cost-tracker' && $('#costForm')) {
     $('#costForm').onsubmit = async e => {
       e.preventDefault();
@@ -2978,13 +3317,43 @@ function bindToolEvents(toolId) {
   }
 
   if (toolId === 'playtest-feedback') {
+    if ($('#btnCopyFbToAi')) {
+      $('#btnCopyFbToAi').onclick = async () => {
+        const items = getMergedPlaytestFeedback().filter(i => i.status === 'open');
+        const txt = items.length
+          ? '# スマホ実機プレイテスト フィードバック一覧\n' + items.map(i => `- [${i.category}/${i.severity}] ${i.title}: ${i.note || ''}`).join('\n')
+          : '未対応のプレイテストフィードバックはありません。';
+        await navigator.clipboard.writeText(txt);
+        setStatus('🤖 未対応フィードバックをAI向けコピーしました', false);
+      };
+    }
     const form = $('#fbForm');
     if (form) {
       form.onsubmit = async e => {
         e.preventDefault();
-        setStatus('フィードバック送信中…', true);
-        let imageBase64 = null;
+        setStatus('フィードバック保存中…', true);
         const file = $('#fbImage')?.files?.[0];
+        const dev = /iPhone|iPad/i.test(navigator.userAgent) ? 'iPhone PWA' : /Android/i.test(navigator.userAgent) ? 'Android PWA' : 'Desktop';
+        if (state.staticMode) {
+          const imageDataUrl = file ? await compressImageFileToDataUrl(file, 720, 0.72) : null;
+          const ov = loadLocalPlaytestOverlay();
+          ov.added.unshift({
+            id: 'local-fb-' + Date.now(),
+            category: $('#fbCategory').value,
+            severity: $('#fbSeverity').value,
+            title: $('#fbTitle').value.trim(),
+            note: $('#fbNote').value.trim(),
+            device: dev,
+            status: 'open',
+            imageDataUrl,
+            createdAt: new Date().toISOString(),
+          });
+          saveLocalPlaytestOverlay(ov);
+          setStatus('📱 スマホ端末内へフィードバック（文字＋スクショ）を保存しました！', false);
+          renderMain();
+          return;
+        }
+        let imageBase64 = null;
         if (file) {
           imageBase64 = await new Promise(resolve => {
             const reader = new FileReader();
@@ -3000,7 +3369,7 @@ function bindToolEvents(toolId) {
             severity: $('#fbSeverity').value,
             title: $('#fbTitle').value,
             note: $('#fbNote').value,
-            device: /iPhone|iPad|Android/i.test(navigator.userAgent) ? 'Mobile PWA' : 'Desktop',
+            device: dev,
             imageBase64,
           }),
         });
@@ -3009,9 +3378,21 @@ function bindToolEvents(toolId) {
     }
     document.querySelectorAll('[data-toggle-fb]').forEach(btn => {
       btn.onclick = async () => {
+        const id = btn.dataset.toggleFb;
+        const next = btn.dataset.next;
+        if (state.staticMode || String(id).startsWith('local-fb-')) {
+          const ov = loadLocalPlaytestOverlay();
+          const localItem = ov.added.find(x => x.id === id);
+          if (localItem) localItem.status = next;
+          else ov.patches[id] = { ...(ov.patches[id] || {}), status: next };
+          saveLocalPlaytestOverlay(ov);
+          setStatus(next === 'resolved' ? '✅ 解決済にしました' : '🔄 再オープンしました', false);
+          renderMain();
+          return;
+        }
         await api('./api/feedback/status', {
           method: 'POST',
-          body: JSON.stringify({ project: state.registry.activeProjectId, id: btn.dataset.toggleFb, status: btn.dataset.next }),
+          body: JSON.stringify({ project: state.registry.activeProjectId, id, status: next }),
         });
         await refreshAll();
       };
