@@ -3739,7 +3739,7 @@ $('#btnRunAll').onclick = async () => {
     setStatus('スマホ一括検証完了（実機FPS + 500戦シミュ + 図書館再集計）', false);
     return;
   }
-  setStatus('全20ツールを一括実行中…', true);
+  setStatus('全23ツールを一括実行中…', true);
   try {
     await api('./api/run', { method: 'POST', body: JSON.stringify({ toolId: 'all', project: state.registry.activeProjectId }) });
     await refreshAll();
@@ -3849,7 +3849,7 @@ $('#btnLockVault').onclick = async () => {
 $('#btnDeployPwa').onclick = async () => {
   const pw = prompt('スマホ固定リンク(GitHub Pages)の暗号化パスワードを入力 (12文字以上):', '');
   if (!pw) return;
-  setStatus('全18ツール実行＆暗号化PWAをGitHubへ公開中…', true);
+  setStatus('全23ツール実行＆暗号化PWAをGitHubへ公開中…', true);
   try {
     await api('./api/deploy-pwa', { method: 'POST', body: JSON.stringify({ project: state.registry.activeProjectId, password: pw }) });
     setStatus('スマホ固定リンクへ暗号化公開しました！', false);
