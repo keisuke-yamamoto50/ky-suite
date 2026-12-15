@@ -2293,31 +2293,11 @@ function renderToolView(toolId) {
         <div class="metrics-grid" style="margin-bottom:12px">
           <div class="metric-box"><div class="k">月額固定プラン費（実費）</div><div class="v" style="color:#4ade80">¥${fixedMonthlyJpy.toLocaleString()}</div></div>
           <div class="metric-box"><div class="k">今サイクル仮想API換算（参考値）</div><div class="v" style="color:#fbbf24">¥${monthApiJpy.toLocaleString()} <span class="muted" style="font-size:11px">($${cycleApiUsd.toFixed(3)})</span></div></div>
-          <div class="metric-box"><div class="k">単価未設定モデル</div><div class="v ${unregModels.length ? 'sev-warn' : ''}">${unregModels.length} 種</div></div>
+          <div class="metric-box"><div class="k">記録件数</div><div class="v">${records.length} 件</div></div>
           <div class="metric-box"><div class="k">仮想API予算消化率 (予算¥${budgetJpy.toLocaleString()})</div><div class="v">${pct}%</div></div>
         </div>
         <div class="bar-wrap"><div class="bar-fill" style="width:${pct}%"></div></div>
       </div>
-
-      ${unregModels.length ? `
-      <details class="card" style="padding:10px 14px">
-        <summary style="cursor:pointer;font-size:12px;color:#fbbf24">ℹ️ 単価未設定モデルあり: ${esc(unregModels.join(', '))}（タップで単価設定を開く）</summary>
-        <form id="costSetPriceForm" style="margin-top:10px">
-          <div class="form-grid">
-            <input type="text" id="cpModel" value="${esc(unregModels[0])}" placeholder="モデル名" required>
-            <select id="cpProvider">
-              <option value="OpenAI">OpenAI</option>
-              <option value="Anthropic">Anthropic</option>
-              <option value="Google">Google</option>
-              <option value="Local">Local</option>
-            </select>
-            <input type="number" step="0.01" id="cpIn" placeholder="通常入力 $/1M" value="2.0" min="0" required>
-            <input type="number" step="0.01" id="cpCachedIn" placeholder="キャッシュ入力 $/1M" value="0.25" min="0" required>
-            <input type="number" step="0.01" id="cpOut" placeholder="出力 $/1M" value="8.0" min="0" required>
-          </div>
-          <button type="submit" class="btn btn-primary btn-sm">💾 このモデルの単価を保存</button>
-        </form>
-      </details>` : ''}
 
       <div class="card" style="border-color:#38bdf8">
         <h3 style="margin-top:0">🔄 AI別の契約更新リセット＆今サイクル消費状況</h3>
