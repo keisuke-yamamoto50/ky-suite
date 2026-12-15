@@ -1045,7 +1045,7 @@ function renderOverview() {
         </div>
         <div>
           <h3 style="margin:0 0 6px">プロジェクト統合品質スコア</h3>
-          <p class="muted" style="margin:0">${suite ? `最終実行: ${new Date(suite.timestamp).toLocaleString('ja-JP')}` : '「全22ツール一括検証」を押して計測してください。'}</p>
+          <p class="muted" style="margin:0">${suite ? `最終実行: ${new Date(suite.timestamp).toLocaleString('ja-JP')}` : '「全23ツール一括検証」を押して計測してください。'}</p>
         </div>
       </div>
       <div class="row">
@@ -1217,7 +1217,7 @@ function loadLocalCostSettings(rep) {
     }
   } catch {}
   return {
-    selectedPlans: rep?.details?.selectedPlans || ['openai-plus', 'google-ai-pro', 'local-free'],
+    selectedPlans: rep?.details?.selectedPlans || ['openai-plus', 'google-ai-pro'],
     usdToJpy: rep?.details?.usdToJpy || 150,
     filterBySelected: true,
     providerResets: { ...serverResets },
