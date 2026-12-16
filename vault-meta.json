@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "buildId": "20261216140654",
+  "buildId": "20261216142231",
   "kdf": "PBKDF2-SHA256",
   "iterations": 600000,
   "salt": "2fWF5BkmPMMQVKkZezGzdg==",
-  "check": "62xLS6xbszvXW/U6hz41snNbeLBfDb54CJUKQbvv6xoGNQcIcse9PZY7UyPp",
-  "exportedAt": "2026-12-16T14:06:54.772Z"
+  "check": "ZfPG6fo4pxKWeF0XjJWtmvJwCSPFcb2zH2B7P1lyXjClbnT/WYGltUUJItFd",
+  "exportedAt": "2026-12-16T14:22:31.092Z"
 }
