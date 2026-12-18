@@ -1,0 +1,323 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'"><meta name="apple-mobile-web-app-title" content="ゲンセツ"><title>限界節約（ゲンセツ）｜引き出し記録</title>
+<style>[hidden]{display:none!important}.hero-balances{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;color:#d1e5d8;font-size:13px}.hero-balances b{color:#fffdf1;font-variant-numeric:tabular-nums}.plan-row{padding:12px 0;border-bottom:1px solid var(--line)}.plan-row p{overflow-wrap:anywhere}.compact{display:flex;gap:8px;align-items:end;flex-wrap:wrap;padding-top:8px}.compact label{margin:0;min-width:130px}.compact button{min-height:38px}.plan-row button{margin-right:6px}
+:root{color-scheme:light;font-family:system-ui,sans-serif;color:#172f2b;background:#f4f5ed;--ink:#173f35;--muted:#51675f;--line:#d4ddd3;--paper:#fffef8;--bad:#8f3128}*{box-sizing:border-box}body{margin:0}main{width:min(920px,100%);margin:auto;padding:28px 16px 56px}header{margin-bottom:20px}h1,h2,p{margin:0}header p,.sub,small{color:var(--muted)}h1{font-size:32px;letter-spacing:-.04em}h2{font-size:17px;margin-bottom:12px}.hero{background:var(--ink);color:#fffdf1;border-radius:20px;padding:24px;margin-bottom:14px}.hero .sub{color:#d1e5d8}.hero strong{display:block;font-size:clamp(34px,9vw,58px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:18px;min-width:0}.wide{grid-column:1/-1}label{display:grid;gap:5px;color:var(--muted);font-size:13px;font-weight:650;margin-bottom:10px}input,select,button{font:inherit;border-radius:8px;padding:9px;min-height:42px;min-width:0;border:1px solid #aebfb5;background:#fff;color:#142f28}input,select{width:100%;font-size:16px}button{cursor:pointer;font-weight:700}button.primary{background:var(--ink);color:#fff;border-color:var(--ink);width:100%}.row{display:grid;grid-template-columns:1fr 1fr;gap:9px}.stat,.entry{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:9px 0}.stat:last-child,.entry:last-child{border:0}.entry span:first-child{overflow-wrap:anywhere}.entry button{min-height:34px;padding:4px 8px}.amount{font-variant-numeric:tabular-nums;white-space:nowrap}.bad{color:var(--bad);font-weight:700}summary{cursor:pointer;font-weight:750}details[open] summary{margin-bottom:15px}#notice,#warning{margin-top:8px;white-space:pre-wrap}.rule{color:var(--muted);margin-top:10px;font-size:13px;line-height:1.6}.optional{margin-top:10px}.optional summary{font-size:13px;color:var(--muted)}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}footer{margin-top:16px;color:var(--muted);font-size:12px}@media(max-width:620px){.grid{grid-template-columns:1fr}main{padding-top:18px}}
+</style>
+<form id="unlock" style="max-width:440px;margin:28px auto;padding:16px">
+<h1>限界節約（ゲンセツ）</h1><p>ChatGPT・GitHubのログインは不要。合言葉は、端末に置く家計データの暗号化だけに使います。</p>
+<label>端末用の合言葉<input id="phrase" type="password" minlength="8" maxlength="160" required></label>
+<label id="again-label" hidden>合言葉（確認）<input id="again" type="password" minlength="8" maxlength="160" autocomplete="new-password"></label>
+<button id="go" class="primary" disabled>保存領域を確認中…</button><p id="lock-status" role="status"></p></form><main hidden><header><h1>限界節約<small style="font-size:.47em;margin-left:.5em">ゲンセツ</small></h1><p>引き出したら、金額だけ。</p><button id="relock" type="button">ロック</button></header>
+<section class="hero"><p id="period" class="sub"></p><h2>給料日前までに使える額</h2><strong id="left">—</strong><p id="daily" class="sub"></p><div class="hero-balances"><span>推定の銀行残高 <b id="bank-now">—</b></span><span>支払い用に確保 <b id="held-now">—</b></span></div></section>
+<div class="grid">
+<details class="card wide" id="plan-panel"><summary>毎月・今回だけの支払い <span id="plan-badge"></span></summary>
+<p class="sub">支払い前は予算から確保するだけ。実際に引き落とされたら、実額で支払済みにします。</p>
+<form id="plan-form"><div class="row"><label>支払いの名前<input id="plan-name" maxlength="48" required placeholder="ネット代"></label><label>予定金額（円）<input id="plan-value" type="number" min="1" max="999999999" required inputmode="numeric"></label><label>繰り返し<select id="plan-type"><option value="monthly">毎月</option><option value="once">今回だけ</option></select></label><label>最初の支払い日<input id="plan-date" type="date" required></label></div><button>支払いを登録</button></form>
+<p id="plan-note" role="status" class="sub"></p><div id="plan-items"></div></details><section class="card"><h2>引き出した金額</h2><form id="add"><label>金額（円）<input id="amount" type="number" min="1" max="999999999" required inputmode="numeric" placeholder="5000"></label><label style="margin-top:10px">項目<select id="cat"><option>その他</option><option>食費</option><option>趣味</option><option>交際費</option></select></label><button class="primary">引き出しを記録</button><details class="optional"><summary>日付・メモを変える（任意）</summary><label>日付<input id="date" type="date" required></label><label>メモ<input id="memo" maxlength="100" placeholder="今週の現金など"></label></details><p class="rule">引き出した時点で予算から引くので、その現金で払った分は記録しない。</p></form></section>
+<section class="card"><h2>予算の残り</h2><div id="stats"></div><p id="warning" class="bad" role="status"></p></section>
+<details class="card wide" id="category-panel"><summary>自分の支出項目</summary><p class="sub">デート、交通費、ゲームなど。予算なしでも追加できます。</p><form id="category-form"><div class="row"><label>項目名<input id="category-name" maxlength="24" required placeholder="デート"></label><label>予算（円・任意）<input id="category-limit" type="number" min="0" max="999999999" inputmode="numeric" placeholder="未設定"></label></div><div class="actions"><button id="category-submit">項目を追加</button><button id="category-cancel" type="button" hidden>編集をやめる</button></div></form><p id="category-note" role="status" class="sub"></p><div id="custom-categories"></div></details>
+<section class="card wide"><h2>引き出し履歴</h2><div id="entries"></div></section>
+<details class="card wide" id="roll-panel"><summary>給料日で次の期間に切り替え</summary>
+<p class="sub">前の記録を残し、支払い設定・項目を引き継ぎます。実残高を入力したときは繰越や給料を二重に足しません。</p>
+<form id="roll-form"><div class="row"><label>給料が入った日<input id="roll-start" type="date" required></label><label>次の給料日<input id="roll-next" type="date" required></label></div>
+<label>新しい期間の残高の決め方<select id="roll-mode"><option value="carry">前の残高に給料を足す</option><option value="actual">現在の銀行残高を直接入力</option></select></label>
+<div class="row" id="roll-carry-fields"><label>繰越額（円）<input id="roll-carry" type="number" min="0" max="999999999" inputmode="numeric" required></label><label>今回の給料（円）<input id="roll-salary" type="number" min="0" max="999999999" inputmode="numeric" required></label></div>
+<label id="roll-actual-field" hidden>現在の銀行残高（円）<input id="roll-actual" type="number" min="0" max="999999999" inputmode="numeric" disabled></label>
+<p id="roll-preview" class="sub"></p><button>次の期間を始める</button></form>
+<p id="roll-note" role="status" class="sub"></p></details>
+<details class="card wide"><summary>以前の記録 <span id="past-badge"></span></summary><div id="past-entries"></div></details>
+<details class="card wide" id="setup"><summary>予算と給料日の設定</summary><form id="config"><div class="row"><label>集計の開始日<input id="start" type="date" required></label><label>次の給料日<input id="pay" type="date" required></label></div>
+<div class="row"><label>集計開始時の銀行残高（円）<input id="base" type="number" min="0" max="999999999" required inputmode="numeric"></label><label>残しておく金額（円）<input id="reserve" type="number" min="0" max="999999999" required inputmode="numeric"></label></div><div class="row"><label>食費の目安<input id="food" type="number" min="0" max="999999999" inputmode="numeric" required></label><label>趣味の目安<input id="hobby" type="number" min="0" max="999999999" inputmode="numeric" required></label><label>交際費の目安<input id="social" type="number" min="0" max="999999999" inputmode="numeric" required></label></div><p class="sub">カテゴリの目安は総予算の内訳です。元手から二重には引きません。今日の残高から始めるなら、その残高にもう反映されている引き出しは登録しません。</p><button class="primary">設定を保存</button></form></details>
+
+</div><p id="notice" role="status" aria-live="polite"></p><p id="native-status" class="sub" aria-live="polite"></p><footer>データはSafari内に暗号化して保存。KY-suiteへの同期・銀行接続・外部送信はありません。合言葉を忘れたり、サイトデータを消したりすると復元できません。</footer></main>
+<script>
+(() => {
+  const up=new URL(location.href).origin;
+  const lock=document.getElementById('unlock');
+  const status=document.getElementById('lock-status');
+  const phrase=document.getElementById('phrase');
+  const again=document.getElementById('again');
+  const againLabel=document.getElementById('again-label');
+  const go=document.getElementById('go');
+  const root=document.querySelector('main');
+  const storageStatus=document.getElementById('native-status');
+  const encoder=new TextEncoder(),decoder=new TextDecoder('utf-8',{fatal:true});
+  const info=encoder.encode('KY-GENSETSU-local-v1');
+  const b64=a=>{let out='';for(let i=0;i<a.length;i+=8192)out+=String.fromCharCode(...a.subarray(i,i+8192));return btoa(out)};
+  const un64=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0));
+  const send=data=>parent.postMessage(data,up);
+  const available=!!globalThis.crypto?.subtle;
+  let loaded=false,saved=null,unlocked=false,restoreFailed=false,boxKey=null,salt,queue=Promise.resolve(),lastSeq=0;
+  const responses=new Map();
+  function error(s){status.textContent=s}
+  if(window.top===window){error('KY-suiteのゲンセツ画面から開いてください。');return}
+  if(!available){error('このブラウザーでは安全な保存が使えません。HTTPSのSafariで開いてください。');return}
+  addEventListener('message',({source,origin,data})=>{
+    if(source!==parent||origin!==up||!data)return;
+    if(data.kind==='gensetsu-init'&&!loaded){
+      loaded=true;saved=data.packet;
+      if(data.error){error('保存領域が使えません。通常のSafariタブで開き直してください。');return}
+      againLabel.hidden=!!saved;again.required=!saved;
+      phrase.autocomplete=saved?'current-password':'new-password';
+      go.disabled=false;go.textContent=saved?'ロックを解除':'続ける';
+      error(saved?'端末の保存データを解除します。':'合言葉は8文字以上。忘れると記録を復元できません。');
+    }
+    if(data.kind==='gensetsu-ack'){
+      const fn=responses.get(data.id);if(!fn)return;responses.delete(data.id);fn(data.ok);
+    }
+  });
+  const initial=setTimeout(()=>{if(!loaded)error('保存領域に接続できません。KY-suiteを再読み込みしてください。');},6000);
+  send({kind:'gensetsu-ready'});
+  async function derive(pass,bytes){
+    const base=await crypto.subtle.importKey('raw',encoder.encode(pass),'PBKDF2',false,['deriveKey']);
+    return crypto.subtle.deriveKey({name:'PBKDF2',salt:bytes,iterations:600000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  }
+  function waitAck(id,packet){
+    return new Promise((res,rej)=>{
+      const timer=setTimeout(()=>{responses.delete(id);rej(Error('save timeout'))},6000);
+      responses.set(id,ok=>{clearTimeout(timer);if(ok)res();else rej(Error('storage failed'))});
+      send({kind:'gensetsu-save',id,packet});
+    });
+  }
+  window.gensetsuLocal={getItem:()=>null,setItem:(v)=>{
+    if(!unlocked)throw Error('locked');
+    const request=++lastSeq;
+    storageStatus.textContent='端末に暗号化して保存中…';
+    queue=queue.catch(()=>{}).then(async()=>{
+      const iv=crypto.getRandomValues(new Uint8Array(12));
+      const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:info},boxKey,encoder.encode(v));
+      await waitAck(request,{v:1,salt:b64(salt),iv:b64(iv),data:b64(new Uint8Array(cipher))});
+      if(request===lastSeq)storageStatus.textContent='このブラウザーに暗号化して保存済み';
+    }).catch(()=>{if(request===lastSeq)storageStatus.textContent='保存できませんでした。画面を閉じる前に、入力内容を控えてください。'});
+  }};
+  lock.onsubmit=async e=>{
+    e.preventDefault(); if(go.disabled||restoreFailed)return;
+    const p=phrase.value;if(p.length<8)return error('合言葉は8文字以上にしてください。');
+    if(!saved&&p!==again.value)return error('2つの合言葉が一致していません。');
+    go.disabled=true;error('暗号化の準備中…');
+    try{
+      salt=saved?un64(saved.salt):crypto.getRandomValues(new Uint8Array(16));
+      boxKey=await derive(p,salt);
+      const raw=saved?decoder.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:un64(saved.iv),additionalData:info},boxKey,un64(saved.data))):null;
+      if(raw&&!window.gensetsuStart(raw)){restoreFailed=true;error('保存データの形式を確認できません。この記録は上書きしません。');return}
+      if(!raw)window.gensetsuStart(null);
+      unlocked=true;phrase.value='';again.value='';lock.hidden=true;root.hidden=false;clearTimeout(initial);
+    }catch{boxKey=null;error('解除できません。合言葉を確認してください。');go.disabled=false}
+  };
+  document.getElementById('relock').onclick=async()=>{await queue;send({kind:'gensetsu-lock'});};
+})();
+
+</script><script>
+'use strict';
+window.gensetsuStart=(initialRaw)=>{
+const $=id=>document.getElementById(id), key='atoikura.withdrawal.v1', cats=['食費','趣味','交際費','その他'], day=86400000;
+const iso=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+const today=()=>iso(new Date()), plus=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+day*n).toISOString().slice(0,10);
+const validDay=d=>typeof d==='string'&&/^\d{4}-\d\d-\d\d$/.test(d)&&(()=>{try{return plus(d,0)===d}catch{return false}})();
+const yen=n=>n.toLocaleString('ja-JP')+'円', good=n=>Number.isInteger(n)&&n>=0&&n<=999999999;
+const ids=['base','reserve','food','hobby','social'], clean=x=>String(x??'').trim();
+const nameKey=s=>s.normalize('NFKC').toLowerCase();
+const extra=c=>c.customCategories||[];
+const allCats=c=>[...cats,...extra(c).map(item=>item.name)];
+const nameOK=n=>typeof n==='string'&&n.length>0&&n.length<=24&&n===n.trim()&&!/[\u0000-\u001f\u007f]/.test(n);
+function validCategories(c){const list=c.customCategories;if(list===undefined)return true;
+ if(!Array.isArray(list)||list.length>24||!list.every(x=>x&&nameOK(x.name)&&good(x.limit)))return false;
+ const names=allCats(c).map(nameKey);return new Set(names).size===names.length;}
+function limitFor(c,name){const i=cats.indexOf(name);return i>=0?c[['food','hobby','social'][i]]:extra(c).find(x=>x.name===name)?.limit;}
+let editCategory=null;
+const empty=()=>({config:{start:today(),pay:plus(today(),30),base:0,reserve:0,food:0,hobby:0,social:0},entries:[]});
+const idOK=x=>typeof x==='string'&&/^[a-zA-Z0-9-]{1,150}$/.test(x);
+function planOK(p){return p&&idOK(p.id)&&typeof p.name==='string'&&p.name.length>0&&p.name.length<=58&&good(p.amount)&&p.amount>0&&validDay(p.date)&&['once','monthly'].includes(p.type)&&(p.originalKey===undefined||(typeof p.originalKey==='string'&&p.originalKey.length<=180));}
+function validPlans(s){
+ const p=s.plans,a=s.archived;
+ if(p!==undefined&&(!Array.isArray(p)||p.length>500||!p.every(planOK)||new Set(p.map(x=>x.id)).size!==p.length))return false;
+ if(a!==undefined&&(!Array.isArray(a)||a.length>30000||!a.every(id=>typeof id==='string'&&id.length<180)||new Set(a).size!==a.length))return false;
+ return true;
+}
+function validState(s){const c=s?.config;return !!(c&&validDay(c.start)&&validDay(c.pay)&&c.start<c.pay&&ids.every(k=>good(c[k]))&&validCategories(c)&&validPlans(s)&&Array.isArray(s.entries)&&s.entries.length<=30000&&s.entries.every(e=>e&&typeof e.id==='string'&&e.id.length<180&&validDay(e.date)&&good(e.amount)&&e.amount>0&&allCats(c).includes(e.cat)&&typeof e.memo==='string'&&e.memo.length<=100&&(e.paymentKey===undefined||(typeof e.paymentKey==='string'&&e.paymentKey.length<=180))&&(e.history===undefined||typeof e.history==='boolean'))&&new Set(s.entries.map(e=>e.id)).size===s.entries.length)}
+let state=empty(), fresh=true, storageError=false;
+try{const data=initialRaw;if(data){const obj=JSON.parse(data);if(validState(obj)){state=obj;fresh=false}else{return false}}}catch{return false}
+function commit(s,msg){state=s;try{window.gensetsuLocal.setItem(JSON.stringify(s));storageError=false}catch{storageError=true}render();say(msg)}
+function say(msg){$('notice').textContent=msg+(storageError?' この環境では保存を確認できません。バックアップを保存してください。':'')}
+
+function monthDate(month,day){
+  const [y,m]=month.split('-').map(Number),last=new Date(Date.UTC(y,m,0)).getUTCDate();
+  return month+'-'+String(Math.min(day,last)).padStart(2,'0');
+}
+function nextMonth(month){const [y,m]=month.split('-').map(Number);return m===12?String(y+1).padStart(4,'0')+'-01':month.slice(0,5)+String(m+1).padStart(2,'0');}
+function nextPayDate(date,preferred=+date.slice(8)){return monthDate(nextMonth(date.slice(0,7)),preferred)}
+function listPayments(c,plans,entries){
+ const paid=new Map(entries.filter(e=>e.paymentKey).map(e=>[e.paymentKey,e])), seen=new Set(), out=[];
+ function add(p,date,key){if(seen.has(key))return;seen.add(key);const done=paid.get(key)||null;
+  if(p.type==='once'&&date<c.start&&done)return;
+  out.push({plan:p,date,key,done});
+ }
+ for(const p of plans){
+  if(p.type==='once'){if(p.date<c.pay)add(p,p.date,p.originalKey||p.id+'@once');continue}
+  let m=(p.date>c.start?p.date:c.start).slice(0,7);const end=c.pay.slice(0,7);
+  for(let i=0;i<120&&m<=end;i++,m=nextMonth(m)){
+    const date=monthDate(m,+p.date.slice(8));if(date>=p.date&&date>=c.start&&date<c.pay)add(p,date,p.id+'@'+m);
+  }
+ }
+ return out.sort((a,b)=>a.date.localeCompare(b.date)||a.plan.name.localeCompare(b.plan.name));
+}
+function calc(c,entries,t,plans=[],archived=[]){
+ const past=new Set(archived);const rows=entries.filter(e=>!past.has(e.id)&&e.date<=t&&(e.history||(c.start<=e.date&&e.date<c.pay)));
+ const totals=Object.fromEntries(allCats(c).map(cat=>[cat,rows.filter(e=>!e.history&&e.cat===cat).reduce((a,e)=>a+e.amount,0)]));
+ const bank=c.base-Object.values(totals).reduce((a,b)=>a+b,0);
+ const payments=listPayments(c,plans,entries);const held=payments.reduce((total,p)=>total+(p.done?0:p.plan.amount),0);
+ const left=bank-c.reserve-held;
+ const days=Math.max(0,Math.round((Date.parse(c.pay)-Date.parse(t))/day));
+ return {rows,totals,left,bank,held,payments,days,per:days?Math.floor(Math.max(0,left)/days):0};
+}
+function el(tag,text){const e=document.createElement(tag);e.textContent=text;return e}
+function fill(){for(const k of ['start','pay',...ids])$(k).value=state.config[k]}
+function render(){
+ const c=state.config,t=today(),m=calc(c,state.entries,t,state.plans||[],state.archived||[]);
+ $('period').textContent=c.start+' 〜 '+plus(c.pay,-1);
+ $('left').textContent=yen(m.left);$('bank-now').textContent=yen(m.bank);$('held-now').textContent=yen(m.held);
+ $('daily').textContent=t<c.start?'まだ集計開始日前です':m.days?'あと '+m.days+' 日 · 1日あたりの目安 '+yen(m.per):'給料日を過ぎました。次の期間を設定してください。';
+ const stats=$('stats');stats.replaceChildren();let over=[];
+ allCats(c).forEach(cat=>{const lim=limitFor(c,cat),row=el('div','');row.className='stat';row.append(el('span',cat));
+ const span=el('strong',lim>0?yen(lim-m.totals[cat])+' 残り':yen(m.totals[cat])+' 使用');span.className='amount';
+ if(lim>0&&m.totals[cat]>lim){span.classList.add('bad');over.push(cat+' '+yen(m.totals[cat]-lim)+'超過')}
+ row.append(span);stats.append(row)});
+ if(m.left<0)over.unshift('全体で '+yen(-m.left)+'不足');
+ $('warning').textContent=over.length?over.join('／')+'。未使用の予算から調整できるか確認してね。':'';
+ const picker=$('cat'), selected=picker.value;picker.replaceChildren();
+ for(const name of ['その他',...allCats(c).filter(x=>x!=='その他')]){const opt=el('option',name);opt.value=name;picker.append(opt);}
+ picker.value=allCats(c).includes(selected)?selected:'その他';
+ drawCategories();drawPlans(m);drawPast();updateRollover(m);
+ const out=$('entries');out.replaceChildren();if(!m.rows.length)out.append(el('p','この期間に記録した引き出しはまだありません。'));
+ [...m.rows].sort((a,b)=>b.date.localeCompare(a.date)).forEach(e=>{const r=el('div','');r.className='entry';const txt=el('span',e.date+' · '+e.cat+(e.history?' · 履歴のみ':'')+(e.memo?' · '+e.memo:''));const cost=el('strong',yen(e.amount));cost.className='amount';const del=el('button','取消');del.setAttribute('aria-label',(e.memo||e.cat)+'の支出を取り消す');del.onclick=()=>{if(confirm(e.paymentKey?'支払済みを取り消しますか？ 未払いの予定に戻ります。':'この引き出し記録を取り消す？'))commit({...state,entries:state.entries.filter(x=>x.id!==e.id)},'引き出しを取り消して再計算しました。')};r.append(txt,cost,del);out.append(r)});
+ const hidden=state.entries.length-m.rows.length;if(hidden)out.append(el('small','期間外の明細 '+hidden+' 件は保存済みです。'));
+}
+$('config').onsubmit=e=>{e.preventDefault();const config={...state.config,start:$('start').value,pay:$('pay').value};for(const k of ids)config[k]=Number($(k).value);
+ const s={...state,config};if(!validState(s))return say('開始日より後の給料日と、0円以上の整数を入力してください。');fresh=false;commit(s,'予算設定を保存しました。');$('setup').open=false};
+$('add').onsubmit=e=>{e.preventDefault();const date=$('date').value,amount=Number($('amount').value);
+ if(fresh){$('setup').open=true;$('base').focus();return say('先に銀行残高と次の給料日を設定してください。')}
+ if(!validDay(date)||date>today()||!good(amount)||amount===0)return say('今日以前の日付と、1円以上の金額を入れてください。');
+ if(date<state.config.start||date>=state.config.pay)return say('この日付は集計期間外です。残高に反映済みの引き出しは登録しないでください。');
+ if(state.entries.length>=30000)return say('保存上限です。');
+ if(!allCats(state.config).includes($('cat').value))return say('項目を選んでください。');
+ const id='manual-'+(globalThis.crypto?.randomUUID?.()||Date.now()+'-'+Math.random());
+ commit({...state,entries:[...state.entries,{id,date,amount,cat:$('cat').value,memo:clean($('memo').value)}]},'引き出しを記録しました。');$('amount').value='';$('memo').value='';$('date').value=today();$('cat').value='その他'};
+function clearCategoryForm(){editCategory=null;$('category-name').value='';$('category-limit').value='';$('category-submit').textContent='項目を追加';$('category-cancel').hidden=true}
+function categoryNote(t){$('category-note').textContent=t}
+function drawCategories(){const list=$('custom-categories');list.replaceChildren();
+ for(const x of extra(state.config)){
+  const row=el('div','');row.className='entry';const desc=el('span',x.name+' · '+(x.limit?yen(x.limit):'予算なし'));
+  const tools=el('span','');const edit=el('button','編集');edit.type='button';edit.setAttribute('aria-label',x.name+'を編集');
+  edit.onclick=()=>{editCategory=x.name;$('category-name').value=x.name;$('category-limit').value=x.limit||'';$('category-submit').textContent='項目を更新';$('category-cancel').hidden=false;$('category-name').focus();};
+  const del=el('button','削除');del.type='button';del.setAttribute('aria-label',x.name+'を削除');
+  del.onclick=()=>{if(state.entries.some(e=>e.cat===x.name))return categoryNote('記録のある項目は削除できません。名前や予算は編集できます。');if(!confirm('この項目を削除しますか？'))return;
+   if(editCategory===x.name)clearCategoryForm();
+   commit({...state,config:{...state.config,customCategories:extra(state.config).filter(v=>v.name!==x.name)}},'項目を削除しました。');categoryNote('項目を削除しました。');};
+  tools.append(edit,del);row.append(desc,tools);list.append(row);
+ }}
+$('category-cancel').onclick=()=>{clearCategoryForm();categoryNote('')};
+$('category-form').onsubmit=e=>{e.preventDefault();if(fresh){$('setup').open=true;return categoryNote('先に銀行残高と次の給料日を設定してください。')}
+ const name=clean($('category-name').value),limit=Number($('category-limit').value),old=editCategory;
+ if(!nameOK(name)||!good(limit))return categoryNote('項目名は24文字以内、予算は0円以上で入力してください。');
+ if(allCats(state.config).some(x=>x!==old&&nameKey(x)===nameKey(name)))return categoryNote('同じ名前の項目がすでにあります。');
+ const customCategories=old?extra(state.config).map(x=>x.name===old?{name,limit}:x):[...extra(state.config),{name,limit}];
+ if(customCategories.length>24)return categoryNote('追加できる項目は24個までです。');
+ const next={...state,config:{...state.config,customCategories},entries:old&&old!==name?state.entries.map(x=>x.cat===old?{...x,cat:name}:x):state.entries};
+ if(!validState(next))return categoryNote('変更を保存できませんでした。');
+ clearCategoryForm();commit(next,'項目を更新しました。');$('cat').value=name;categoryNote(old?'項目を更新しました。':'「'+name+'」を追加しました。金額入力の項目欄でも選べます。');
+};
+
+let settleKey=null, openedRoll=false;
+const idFor=prefix=>prefix+(globalThis.crypto?.randomUUID?.()||(Date.now()+'-'+Math.random().toString(36).slice(2)));
+function previewCalc(){return calc(state.config,state.entries,today(),state.plans||[],state.archived||[]);}
+function planNote(t){$('plan-note').textContent=t}
+function drawPlans(m){
+ const box=$('plan-items');box.replaceChildren();
+ const unpaid=m.payments.filter(row=>!row.done);
+ $('plan-badge').textContent=unpaid.length?' · '+unpaid.length+'件':'';
+ if(!m.payments.length)box.append(el('p','次の給料日前の支払い予定はありません。'));
+ const listed=new Set();
+ for(const row of m.payments){
+  const y=el('section','');y.className='plan-row';
+  const p=row.plan;listed.add(p.id);
+  y.append(el('strong',p.name+' · '+yen(row.done?row.done.amount:p.amount)),el('p',row.date+' · '+(p.type==='monthly'?'毎月':'今回だけ')+' · '+(row.done?'支払済み':'未払い')));
+  if(!row.done){
+   const pay=el('button',settleKey===row.key?'閉じる':'支払済みにする');pay.type='button';pay.onclick=()=>{settleKey=settleKey===row.key?null:row.key;drawPlans(previewCalc())};y.append(pay);
+   if(settleKey===row.key){
+    const form=el('form','');form.className='compact';form.id='settle-form';
+    const lab=el('label','実際の引き落とし額（円）'),v=el('input','');v.type='number';v.min='1';v.max='999999999';v.required=true;v.inputMode='numeric';v.value=String(p.amount);form.append(lab);lab.append(v);
+    const button=el('button','記録する');form.append(button);form.onsubmit=e=>{e.preventDefault();settle(row,Number(v.value));};y.append(form);
+   }
+  }
+  if(p.type==='monthly'||!row.done)y.append(stopPlanButton(p));
+  box.append(y);
+ }
+ for(const p of state.plans||[]){
+  if(listed.has(p.id)||(p.type==='once'&&state.entries.some(e=>e.paymentKey===(p.originalKey||p.id+'@once'))))continue;
+  const y=el('section','');y.className='plan-row';y.append(el('strong',p.name+' · '+yen(p.amount)),el('p','今期の確保対象外 · '+(p.type==='monthly'?'毎月':'今回だけ')+' · '+p.date),stopPlanButton(p));box.append(y);
+ }
+}
+function stopPlanButton(p){
+ const b=el('button',p.type==='monthly'?'毎月設定を停止':'予定を取り消す');b.type='button';
+ b.onclick=()=>{if(!confirm(p.type==='monthly'?'毎月の予定を停止しますか？ 支払済みの履歴は残ります。':'この予定を取り消し、確保分を戻しますか？'))return;
+  settleKey=null;commit({...state,plans:(state.plans||[]).filter(x=>x.id!==p.id)},'支払い予定を取り消しました。');planNote('予定を取り消しました。');};
+ return b;
+}
+function settle(row,amount){
+ const c=state.config,t=today();
+ if(fresh||!good(amount)||!amount)return planNote('1円以上の実額を入力してください。');
+ if(t<c.start||t>=c.pay)return planNote('今日は集計期間外です。給料日で切り替えてから記録してください。');
+ if(state.entries.some(e=>e.paymentKey===row.key))return planNote('支払済みです。再登録しませんでした。');
+ if(state.entries.length>=30000)return planNote('明細の保存上限です。');
+ const item={id:idFor('pay-'),date:t,cat:'その他',amount,memo:'支払い：'+row.plan.name,paymentKey:row.key};
+ settleKey=null;commit({...state,entries:[...state.entries,item]},'引き落としを記録しました。');planNote('支払済みにしました。予定の確保分は解除しました。');
+}
+$('plan-form').onsubmit=e=>{e.preventDefault();if(fresh){$('setup').open=true;return planNote('先に銀行残高と給料日を設定してください。')}
+ const p={id:idFor('p-'),name:clean($('plan-name').value),amount:Number($('plan-value').value),date:$('plan-date').value,type:$('plan-type').value};
+ if(!planOK(p)||p.name.length>48)return planNote('支払い名・予定額・日付を確認してください。');
+ if((state.plans||[]).length>=500)return planNote('支払い設定の保存上限です。');
+ const duplicate=(state.plans||[]).some(x=>x.type===p.type&&x.name===p.name&&x.date===p.date&&x.amount===p.amount);
+ if(duplicate)return planNote('同じ支払い予定が登録済みです。');
+ commit({...state,plans:[...(state.plans||[]),p]},'支払いを登録しました。');$('plan-name').value='';$('plan-value').value='';planNote('支払いを登録しました。');
+};
+function drawPast(){
+ const past=new Set(state.archived||[]),c=state.config;
+ const items=state.entries.filter(e=>past.has(e.id)||e.date<c.start).slice().sort((a,b)=>b.date.localeCompare(a.date));
+ $('past-badge').textContent=items.length?' · '+items.length+'件':'';
+ const box=$('past-entries');box.replaceChildren();
+ if(!items.length)box.append(el('p','以前の記録はまだありません。'));
+ for(const e of items){const row=el('div','');row.className='entry';row.append(el('span',e.date+' · '+e.cat+(e.memo?' · '+e.memo:'')),el('strong',yen(e.amount)));box.append(row);}
+}
+function toggleRoll(){const actual=$('roll-mode').value==='actual';$('roll-carry-fields').hidden=actual;$('roll-actual-field').hidden=!actual;$('roll-actual').disabled=!actual;$('roll-actual').required=actual;$('roll-carry').disabled=actual;$('roll-salary').disabled=actual;updateRollover(previewCalc());}
+function updateRollover(m){
+ if(!openedRoll&&!$('roll-panel').open){$('roll-carry').value=String(Math.max(0,m.bank));$('roll-start').value=today();$('roll-next').value=nextPayDate(today(),+state.config.pay.slice(8));}
+ const actual=$('roll-mode').value==='actual';
+ const n=actual?Number($('roll-actual').value):Number($('roll-carry').value)+Number($('roll-salary').value);
+ $('roll-preview').textContent='次の期間の開始残高：'+(good(n)?yen(n):'入力を確認');
+}
+$('roll-panel').ontoggle=()=>{openedRoll=$('roll-panel').open;if(!openedRoll)updateRollover(previewCalc());};
+$('roll-mode').onchange=toggleRoll;
+for(const id of ['roll-carry','roll-salary','roll-actual'])$(id).oninput=()=>updateRollover(previewCalc());
+$('roll-start').onchange=()=>{const d=$('roll-start').value;if(validDay(d))$('roll-next').value=nextPayDate(d,+state.config.pay.slice(8));};
+function buildRollover(s,start,pay,base,t){
+ if(!validDay(start)||!validDay(pay)||start>t||t>=pay||start<=s.config.start||!good(base))return null;
+ const plans=[...(s.plans||[])];
+ // When a payday moves later or earlier, retain unpaid occurrences that fell before the transition.
+ const extend={...s.config,pay:start};
+ for(const row of listPayments(extend,plans,s.entries)){
+  if(row.done||row.plan.type!=='monthly')continue;
+  if(!plans.some(p=>p.originalKey===row.key))plans.push({...row.plan,id:idFor('carry-'),name:row.plan.name+'（繰越）',date:row.date,type:'once',originalKey:row.key});
+ }
+ return {...s,plans,archived:[...new Set([...(s.archived||[]),...s.entries.filter(e=>e.date<=t).map(e=>e.id)])],config:{...s.config,start,pay,base}};
+}
+$('roll-form').onsubmit=e=>{e.preventDefault();const out=$('roll-note');
+ if(fresh){$('setup').open=true;out.textContent='先に現在の期間を設定してください。';return}
+ const actual=$('roll-mode').value==='actual';
+ const base=actual?Number($('roll-actual').value):Number($('roll-carry').value)+Number($('roll-salary').value);
+ const next=buildRollover(state,$('roll-start').value,$('roll-next').value,base,today());
+ if(!next||!validState(next)){out.textContent='開始日、次の給料日、開始残高を確認してください。';return}
+ if(!confirm('次の期間を '+yen(base)+' から始めますか？ 以前の記録と未払い予定は残ります。すでに引き落とされた予定は、切り替え前に支払済みにしてください。'))return;
+ commit(next,'次の期間を始めました。');fill();$('roll-panel').open=false;openedRoll=false;$('roll-salary').value='';$('roll-actual').value='';updateRollover(previewCalc());out.textContent='新しい期間を開始しました。';
+};
+$('plan-date').value=today();toggleRoll();
+$('date').value=today();$('date').max=today();fill();$('setup').open=fresh;render();return true;};
+</script></html>
